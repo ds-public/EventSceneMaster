@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 .acceptance/
 **/.EventSceneMaster/Backup.*
+
+# ツール全体の個人用の設定と、作業用のファイル
+/.system/

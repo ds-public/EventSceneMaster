@@ -14,13 +14,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QFileDialog, QInputDialog, QLineEdit, QMessageBox, QSpinBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QInputDialog, QLineEdit, QMessageBox, QSpinBox
 
 from event_scene_master.__main__ import _parse, _run
 from event_scene_master.editor import EditorWindow, _chosen_interval
 from event_scene_master.original import CommandRow, SceneOriginal
 from event_scene_master.preview import show_in_work_area
+from event_scene_master.qt_dialogs import FileDialog
 from event_scene_master.storage import ProjectStore
+from event_scene_master.system_folder import VARIABLE
 from event_scene_master.validation import DocumentKind
 from test_t03 import wav
 
@@ -34,6 +36,10 @@ class T09(unittest.TestCase):
         area = TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root = Path(area.name)
+        # 利用者の設定を読み書きしない
+        place = patch.dict(os.environ, {VARIABLE: str(self.root / ".system")})
+        place.start()
+        self.addCleanup(place.stop)
         self.store = ProjectStore(self.root / "ゲーム")
         self.store.initialize(384, 216)
         token = self.store.start(os.getpid())["session"]
@@ -188,7 +194,7 @@ class T09(unittest.TestCase):
         self.assertTrue(self.editor.save(), self.editor.status_line.text())
         output = self.root / "output"
         output.mkdir()
-        with patch("event_scene_master.editor.QFileDialog.getExistingDirectory", return_value=str(output)):
+        with patch("event_scene_master.editor.FileDialog.getExistingDirectory", return_value=str(output)):
             self.editor.export()
         result = self.cli("deploy-validate", "--output", str(output))
         self.assertEqual(result["scenes"], ["opening"])
@@ -445,7 +451,7 @@ class T09(unittest.TestCase):
         wav(source)
         self.edit("未保存の台詞")
         with patch.object(QInputDialog, "getItem", return_value=("RetroSoundMaster", True)), \
-                patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")), \
+                patch.object(FileDialog, "getOpenFileName", return_value=(str(source), "")), \
                 patch.object(QInputDialog, "getText", return_value=("追加音", True)):
             self.editor.add_asset()
         self.assertEqual(self.editor.asset_list.count(), 2)

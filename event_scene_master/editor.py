@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenuBar, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QSplitter, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -18,7 +18,9 @@ from .backup import drop_backup, read_backup, write_backup
 from .commands import COMMANDS, LEGACY_COMMANDS, SCENE_VERSION, Field
 from .deploy import deploy
 from .editor_fields import Fields, _summary
+from .preferences import preferences
 from .preview import PreviewWindow, show_in_work_area
+from .qt_dialogs import FileDialog
 from .storage import ProjectError, script_folder
 from .text_conversion import TEXT_CONVERSIONS, load_text_conversion
 
@@ -759,7 +761,7 @@ class EditorWindow(QWidget):
             return
         formats = {"SpriteMaster": "スプライト (*.json)", "RetroSoundMaster": "音声 (*.wav *.ogg)",
                    "RetroMusicMaster": "音声 (*.wav *.ogg)"}
-        source, _ = QFileDialog.getOpenFileName(self, "アセットの出力ファイルを選択", "", formats[producer])
+        source, _ = FileDialog.getOpenFileName(self, "アセットの出力ファイルを選択", "", formats[producer])
         if not source:
             return
         path = Path(source)
@@ -868,7 +870,7 @@ class EditorWindow(QWidget):
     def export(self):
         if self.locked:
             return
-        folder = QFileDialog.getExistingDirectory(self, "デプロイ先を選択")
+        folder = FileDialog.getExistingDirectory(self, "デプロイ先を選択")
         if not folder or not self.save():
             return
         try:
@@ -945,8 +947,8 @@ def run_editor(store, *, initialize=False):
             except ProjectError as initialize_error:
                 if initialize_error.code != "project_exists":
                     raise
-    # 個人の設定なので、プロジェクトではなく利用者ごとに覚える。
-    settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "EventSceneMaster", "EventSceneMaster")
+    # 個人の設定なので、プロジェクトではなくツールのフォルダに覚える。
+    settings = preferences()
     window = EditorWindow(store, backup_interval=_chosen_interval(settings))
     window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
     show_in_work_area(window)
