@@ -13,6 +13,7 @@ from uuid import uuid4
 from .assets import AssetError, discover_bundle, fingerprint, local_file
 from .original import SceneOriginal
 from .process_owner import process_identity
+from . import project_file
 from .project import asset_references, script_references, validate_project
 from .validation import ContractError, Diagnostic, DocumentKind, dump_document, load_document
 
@@ -98,7 +99,21 @@ class ProjectStore:
         finally:
             db.close()
 
-    def initialize(self, width: int, height: int, text_conversion: str = "none") -> dict:
+    def _write_project(self, **changes) -> dict:
+        try:
+            return project_file.write_project(self.root, **changes)
+        except ValueError as error:
+            raise ProjectError("project_file_invalid", str(error)) from error
+
+    def describe(self, token: str | None = None, **changes) -> dict:
+        """プロジェクトの名前と説明（name、memo）を変える。"""
+        with self._transaction() as db:
+            self._project(db)
+            self._authorize(self._session(db), token)
+            return self._write_project(**changes)
+
+    def initialize(self, width: int, height: int, text_conversion: str = "none",
+                   name: str = "", memo: str = "") -> dict:
         """空のプロジェクトと初期設定を作成する。"""
         if any(type(value) is not int or value <= 0 for value in (width, height)):
             raise ProjectError("invalid_resolution", "想定解像度は正の整数で指定してください。")
@@ -127,6 +142,7 @@ class ProjectStore:
             db.execute("INSERT INTO project (id, width, height, revision, manifest, text_conversion) "
                        "VALUES (1, ?, ?, NULL, '[]', ?)", (width, height, text_conversion))
             self._committed_assets(db)
+            self._write_project(name=name, memo=memo)
             return {"resolution": {"width": width, "height": height}, "revision": None}
 
     def _initialize_contract(self, path: Path, kind: DocumentKind, value: dict) -> None:
@@ -637,6 +653,8 @@ class ProjectStore:
         self._authorize(self._session(db), token, required=token is not None)
         self._publish(db, revision, manifest)
         db.execute("UPDATE asset_state SET payload = ? WHERE id = 1", (_json(assets),))
+        # 書けなければ、保存全体を取り消す。
+        self._write_project()
         return {"revision": revision, **result}
 
     def end(self, token: str) -> dict:

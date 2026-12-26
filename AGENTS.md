@@ -57,6 +57,7 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
 
 ```text
 {ゲーム名}/
+├── {ゲーム名}.esm.json
 ├── .EventSceneMaster/
 └── EventScenes/
     ├── EventSceneSettings.json
@@ -71,6 +72,7 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
             └── {Scene_B}.json
 ```
 
+- `{ゲーム名}.esm.json` は、プロジェクトの管理ファイルとし、名前、説明、最後に保存した日時を保存する。プロジェクトは、起動時の選択画面で最近開いたものから選ぶか、新しく作る。
 - `.EventSceneMaster/` には、エディタ専用の作業情報とイベントスクリプトの編集用原本を保存する。
 - `EventSceneSettings.json` には、ゲーム内の全イベントシーンに共通するランタイム向け設定を保存し、デプロイに含める。
 - `EventSceneAssets/` には、そのゲームのイベントシーンで使用する画像や音声などのアセットをまとめる。スクリプトは、個別のファイルパスを直接指定せず、`EventSceneAssets.json` の参照情報を経由してアセットを使用する。

@@ -22,7 +22,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parse(argv):
     parser = _Parser(description="EventSceneMaster プロジェクト操作")
-    parser.add_argument("--project", type=Path, required=True, help="ゲームの作業ルート")
+    parser.add_argument("--project", type=Path, help="ゲームの作業ルート。editor だけは、省くと一覧から選ぶ")
     parser.add_argument("--session", default=os.environ.get("EVENT_SCENE_MASTER_SESSION"),
                         help="session-start で返された作業トークン")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -30,6 +30,11 @@ def _parse(argv):
     init.add_argument("--width", type=int, required=True)
     init.add_argument("--height", type=int, required=True)
     init.add_argument("--text-conversion", choices=("none", "ja"), default="none")
+    init.add_argument("--name", default="", help="プロジェクトの名前")
+    init.add_argument("--memo", default="", help="プロジェクトの説明")
+    describe = commands.add_parser("project-set", help="プロジェクトの名前と説明の変更")
+    describe.add_argument("--name")
+    describe.add_argument("--memo")
     start = commands.add_parser("session-start")
     start.add_argument("--owner-pid", type=int, required=True, help="作業を統括する長寿命プロセスの PID")
     for name in ("status", "inspect", "validate", "commit", "session-end", "preview"):
@@ -67,15 +72,23 @@ def _parse(argv):
                         metavar=("ASSET_ID", "RELATIVE_PATH"), help="共有候補の追加依存")
     verify_export = commands.add_parser("deploy-validate")
     verify_export.add_argument("--output", type=Path, required=True)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.project is None and (args.command != "editor" or args.initialize):
+        parser.error("--project を指定してください。")
+    return args
 
 
 def _run(args):
-    store = ProjectStore(args.project)
+    store = ProjectStore(args.project) if args.project else None
     token = args.session
     match args.command:
         case "init":
-            return store.initialize(args.width, args.height, args.text_conversion)
+            return store.initialize(args.width, args.height, args.text_conversion, args.name, args.memo)
+        case "project-set":
+            values = {key: getattr(args, key) for key in ("name", "memo") if getattr(args, key) is not None}
+            if not values:
+                raise ProjectError("invalid_arguments", "--name か --memo を指定してください。")
+            return store.describe(token, **values)
         case "session-start":
             return store.start(args.owner_pid)
         case "status":

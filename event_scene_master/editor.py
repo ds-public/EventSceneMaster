@@ -19,9 +19,11 @@ from .commands import COMMANDS, LEGACY_COMMANDS, SCENE_VERSION, Field
 from .deploy import deploy
 from .editor_fields import Fields, _summary
 from .preferences import preferences
+from .project_file import read_project
 from .preview import PreviewWindow, show_in_work_area
 from .qt_dialogs import FileDialog
-from .storage import ProjectError, script_folder
+from .start import choose, examine, last, remember
+from .storage import ProjectError, ProjectStore, script_folder
 from .text_conversion import TEXT_CONVERSIONS, load_text_conversion
 
 
@@ -156,7 +158,6 @@ class EditorWindow(QWidget):
         super().__init__(parent)
         self.store = store
         self.editor_id = store.register_editor()
-        self.setWindowTitle(f"EventSceneMaster — {store.root.name}")
         self.resize(1600, 900)
         self.scenes = []
         self.revision = None
@@ -166,7 +167,9 @@ class EditorWindow(QWidget):
         self._loaded = False
         self._assets = {"assets": {}}
         self.backup_interval = backup_interval if backup_interval in BACKUP_INTERVALS else DEFAULT_BACKUP_INTERVAL
+        self.next_root = None
         self._ui()
+        self.show_name()
         self.timer = QTimer(self, interval=poll_interval)
         self.timer.timeout.connect(self.poll)
         self._offered = False
@@ -199,10 +202,8 @@ class EditorWindow(QWidget):
         layout.addWidget(split, 1)
         side = QWidget()
         lists = QVBoxLayout(side)
-        project = QLabel(f"ゲームプロジェクト  {self.store.root.name}")
-        project.setToolTip(str(self.store.root))
-        project.setWordWrap(True)
-        lists.addWidget(project)
+        self.project_name = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
+        lists.addWidget(self.project_name)
         lists.addWidget(QLabel("イベントスクリプト一覧"))
         script_tools = QHBoxLayout()
         lists.addLayout(script_tools)
@@ -272,6 +273,8 @@ class EditorWindow(QWidget):
         self.menu_bar = QMenuBar(self)
         outer.setMenuBar(self.menu_bar)
         menu = self.menu_bar.addMenu("ファイル")
+        menu.addAction("プロジェクトを開く…", self.open_project)
+        menu.addSeparator()
         menu.addAction("保存", self.save)
         menu.addAction("デプロイ", self.export)
         menu.addSeparator()
@@ -290,6 +293,26 @@ class EditorWindow(QWidget):
             self.backup_actions[minutes] = action
         menu.addSeparator()
         menu.addAction("閉じる", self.close)
+
+    def show_name(self):
+        """タイトルバーと左上に、プロジェクトの名前を出す。"""
+        try:
+            name = read_project(self.store.root).get("name")
+        except (OSError, ValueError):
+            name = None  # 名前が読めなくても、編集はできる。
+        name = name or self.store.root.name
+        self.setWindowTitle(f"{name} — EventSceneMaster")
+        self.project_name.setText(f"ゲームプロジェクト  {name}")
+        self.project_name.setToolTip(str(self.store.root))
+
+    def open_project(self):
+        """一覧から選ぶか、新しく作る。今の画面を閉じられたら、起動した側が選んだものを開く。"""
+        root = choose(self, opened=self.store.root)
+        self.show_name()
+        if root and Path(root) != self.store.root:
+            self.next_root = root
+            if not self.close():
+                self.next_root = None
 
     def set_backup_interval(self, minutes):
         """バックアップの間隔（分）を変える。0 なら、取らず、開いた直後にも尋ねない。"""
@@ -929,8 +952,10 @@ def _chosen_interval(settings):
     return int(text) if text.isdecimal() else None
 
 
-def run_editor(store, *, initialize=False):
+def run_editor(store=None, *, initialize=False):
+    """store を省くと、選択画面で決める。画面から別のプロジェクトを選んだら、開き直す。"""
     app = QApplication.instance() or QApplication([])
+    given = store is not None
     if initialize:
         if not store.root.is_dir():
             raise ProjectError("invalid_project_folder", "存在するフォルダを指定してください。")
@@ -949,7 +974,27 @@ def run_editor(store, *, initialize=False):
                     raise
     # 個人の設定なので、プロジェクトではなくツールのフォルダに覚える。
     settings = preferences()
-    window = EditorWindow(store, backup_interval=_chosen_interval(settings))
-    window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
-    show_in_work_area(window)
-    return app.exec()
+    root, notice = store.root if given else last(), ""
+    while True:
+        try:
+            if not root:
+                root = choose(notice=notice)
+                if not root:
+                    return 0
+            if not given and (problem := examine(root).problem):
+                raise ProjectError("project_unusable", problem)
+            window = EditorWindow(ProjectStore(Path(root)), backup_interval=_chosen_interval(settings))
+        except (ProjectError, OSError, ValueError, sqlite3.Error) as error:
+            if given:
+                raise
+            # 開けなければ、理由を添えて選び直す。
+            root, notice = None, f"プロジェクトを開けませんでした\n{root}\n{error}"
+            continue
+        remember(root)
+        window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
+        show_in_work_area(window)
+        code = app.exec()
+        root, given, notice = window.next_root, False, ""
+        if not root:
+            return code
+        window.deleteLater()

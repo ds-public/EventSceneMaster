@@ -15,8 +15,14 @@ if not defined GUI_PYTHON (
     goto Failed
 )
 
-powershell.exe -NoLogo -NoProfile -STA -Command ^
-    "$project = $env:PROJECT; if (-not $project) { Add-Type -AssemblyName System.Windows.Forms; $picker = New-Object System.Windows.Forms.FolderBrowserDialog; $picker.Description = 'Select a folder to open or create an EventSceneMaster project'; $picker.SelectedPath = (Get-Location).ProviderPath; $picker.ShowNewFolderButton = $true; if ($picker.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 0 }; $project = $picker.SelectedPath }; & $env:GUI_PYTHON -m event_scene_master --project $project editor --initialize; exit $LASTEXITCODE"
+if defined PROJECT goto Given
+"%GUI_PYTHON%" -m event_scene_master editor
+if errorlevel 1 goto Failed
+popd
+exit /b 0
+
+:Given
+"%GUI_PYTHON%" -m event_scene_master --project "%PROJECT%" editor --initialize
 if errorlevel 1 goto Failed
 
 popd
