@@ -61,7 +61,7 @@ T01〜T05 と T08 のデータ・動作検証は自動化する。描画の見�
 | 操作 | コマンド |
 | --- | --- |
 | プロジェクト作成 | `init --width 384 --height 216` |
-| AI 作業開始・終了 | `session-start --owner-pid <PID>`、`session-end` |
+| AI 作業開始・終了 | `session-start --owner-pid <PID>`、`session-end`。応答が終わるとフックがセッションを終えるため、次の応答では `session-start` からやり直す |
 | 排他の監視・プロジェクトの読込 | `status`、`inspect` |
 | 原本の登録・置換・削除 | `scene-put <JSONパスまたは-> [--name <表示名>]`、`scene-remove <シーンID>` |
 | デプロイ選択・一覧順変更 | `scene-deploy <シーンID> on` または `off`、`scene-move <シーンID> <0始まりの位置>` |

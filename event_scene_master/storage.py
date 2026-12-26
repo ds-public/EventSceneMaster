@@ -13,7 +13,7 @@ from uuid import uuid4
 from .assets import AssetError, discover_bundle, fingerprint, local_file
 from .original import SceneOriginal
 from .process_owner import process_identity
-from . import project_file
+from . import project_file, working
 from .project import asset_references, script_references, validate_project
 from .validation import ContractError, Diagnostic, DocumentKind, dump_document, load_document
 
@@ -243,6 +243,7 @@ class ProjectStore:
         draft = {"scenes": self._committed(project), "assets": assets}
         db.execute("INSERT INTO session VALUES (1, ?, ?, ?, ?)",
                    (token, owner_pid, identity, _json(draft)))
+        working.mark(self.root)
         return {"session": token, "ownerPid": owner_pid, "revision": project["revision"]}
 
     def _editor(self, db):
@@ -663,4 +664,20 @@ class ProjectStore:
             project = self._project(db)
             self._authorize(self._session(db), token, required=True)
             db.execute("DELETE FROM session WHERE id = 1")
+            working.unmark(self.root)
             return {"revision": project["revision"]}
+
+    def end_saved(self) -> bool:
+        """トークンなしで作業を終了する。未公開の下書きがあれば、残したまま False を返す。
+
+        AI の応答が終わったときに、終了を忘れたセッションを片付けるために使う。
+        """
+        with self._transaction() as db:
+            project = self._project(db)
+            session = self._session(db)
+            if session is not None:
+                saved = {"scenes": self._committed(project), "assets": self._committed_assets(db)}
+                if self._draft(db, session) != saved:
+                    return False
+                db.execute("DELETE FROM session WHERE id = 1")
+            return True
