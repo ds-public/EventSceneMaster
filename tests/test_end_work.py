@@ -27,7 +27,7 @@ def hooks(name):
     return found
 
 
-CLAUDE, CODEX = hooks(".claude/settings.json"), hooks(".codex/hooks.json")
+CLAUDE = hooks(".claude/settings.json")
 
 
 def bash():
@@ -60,24 +60,9 @@ class EndWork(unittest.TestCase):
 
     def run_hook(self, command, timeout, folder):
         result = subprocess.run(command, cwd=folder, input=b"{}", capture_output=True, timeout=timeout)
-        # Codex は、標準出力の文章を誤りとして扱う
+        # AI のアプリが、結果として読むことがある
         self.assertEqual(result.stdout, b"")
         return result
-
-    def test_codex(self):
-        """シェルの種類と、作業フォルダの深さによらず終える。"""
-        for event, (command, timeout) in CODEX.items():
-            for shell in (f'cmd.exe /C "{command}"', ["powershell.exe", "-NoProfile", "-Command", command],
-                          [bash(), "-c", command]):
-                with self.subTest(event=event, shell=shell):
-                    self.start()
-                    self.assertTrue(self.store.status()["active"])
-                    result = self.run_hook(shell, timeout, ROOT / "Documents")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertFalse(self.store.status()["active"])
-                    self.assertEqual(working.roots(), [])
-                    self.assertIn(f" codex {event} ", self.log()[-1])
-                    self.assertTrue(self.log()[-1].endswith(" OK"))
 
     def test_claude(self):
         for event, (command, timeout) in CLAUDE.items():
@@ -93,7 +78,7 @@ class EndWork(unittest.TestCase):
         token = self.start()
         original = {"formatVersion": 1, "scriptId": "導入", "commands": [{"command": "ShowMessage", "text": "始まり"}]}
         self.store.put_scene(token, SceneOriginal.from_json(json.dumps(original).encode("utf-8")))
-        command = [str(ROOT / "tools" / "end_work.bat"), "codex", "Stop"]
+        command = [str(ROOT / "tools" / "end_work.bat"), "claude", "Stop"]
         # 2 は、AI の応答を続けさせる意味になるため返さない
         self.assertEqual(self.run_hook(command, 20, ROOT).returncode, 1)
         self.assertIn("確定していない編集", self.log()[-1])
@@ -110,10 +95,8 @@ class EndWork(unittest.TestCase):
         self.assertEqual(working.roots(), [])
 
     def test_events(self):
-        """Codex では、中断とセッションの終了の制限時間が 3 秒までに限られる。"""
+        """応答の終了、API のエラーによる中断、セッションの終了を扱う。"""
         self.assertEqual(set(CLAUDE), {"Stop", "StopFailure", "SessionEnd"})
-        self.assertEqual(set(CODEX), {"Stop", "Interrupt", "SessionEnd"})
-        self.assertLessEqual(max(CODEX["Interrupt"][1], CODEX["SessionEnd"][1]), 3)
 
 
 if __name__ == "__main__":
