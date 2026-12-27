@@ -160,7 +160,7 @@ def check_shared(data):
 
 def check_asset(name, item):
     if not isinstance(name, str) or not name.strip():
-        fail("invalid_asset", "/assets", "素材の ID を入力してください。")
+        fail("invalid_asset", "/assets", "素材の識別名（ID）を入力してください。")
     if not isinstance(item, dict) or item.keys() != {"kind", "path"} or item["kind"] not in KINDS:
         fail("invalid_asset", f"/assets/{name}", f"素材「{name}」の種別を指定してください。")
     if not asset_path(item["path"]):
@@ -192,7 +192,7 @@ def _in_range(item, minimum, maximum, decimals):
 class Checker:
     """すべてのスクリプトを見渡して、行の問題を調べる。
 
-    animations は、素材の ID からアニメーション名の一覧を返す関数。読めない素材では None を返す。
+    animations は、素材の ID からアニメーションの {ID: 名前と説明} を返す関数。読めない素材では None を返す。
     """
 
     def __init__(self, scripts, shared, animations=lambda asset: None):
@@ -208,9 +208,9 @@ class Checker:
 
     def instance_animations(self, name):
         """インスタンスに使われる素材のアニメーション。1 つも読めなければ None。"""
-        lists = [found for asset in self.sources.get(name, ())
-                 if isinstance(asset, str) and (found := self.animations(asset)) is not None]
-        return sorted({name for found in lists for name in found}) if lists else None
+        found = [item for asset in self.sources.get(name, ())
+                 if isinstance(asset, str) and (item := self.animations(asset)) is not None]
+        return {name: about for item in found for name, about in item.items()} if found else None
 
     def problems(self):
         return [item for script in self.scripts for item in self.script(script)]

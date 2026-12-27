@@ -345,13 +345,60 @@ class Editor(unittest.TestCase):
             self.editor.remove_script()
         self.assertIsNone(self.editor.document.entry("改名"))
 
+    def test_sprite_candidates(self):
+        """SpriteMaster で付けた名前は、識別名の初めの値にだけ使う。"""
+        for folder, kind, about in (("Same1", "CompositeSprite", {"name": "同じ名前", "memo": "1 行目\n2 行目"}),
+                                    ("Same2", "Particle", {"name": "同じ名前"}), ("Old", "CompositeSprite", {}),
+                                    ("Palette", "Palette", {"name": "色"})):
+            path = self.root / f"Sprites/{folder}/{folder}.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"type": kind, "formatVersion": 2, **about, "elements": []}), encoding="utf-8")
+        editor = self.editor
+        document = editor.document
+        document.set_shared("assets", {**document.shared["assets"], "別名": {"kind": "sprite", "path": "Actor/Actor.json"}})
+        dialog = AssetPicker(editor, document, editor.store.root, "sprites", "sprite")
+        self.addCleanup(dialog.close)
+        rows = dialog.rows()
+        self.assertEqual([[row.text(column) for column in range(5)] for row in rows], [
+            ["Actor/Actor.json", "", "複合スプライト", "登録済み", "actor、別名"], ["Old/Old.json", "", "複合スプライト", "未登録", ""],
+            ["Same1/Same1.json", "同じ名前", "複合スプライト", "未登録", ""], ["Same2/Same2.json", "同じ名前", "パーティクル", "未登録", ""]])
+        self.assertEqual({rows[2].toolTip(column) for column in range(5)}, {"1 行目\n2 行目"})
+        for word, count in (("同じ", 2), ("別名", 1), ("old", 1), ("未登録", 0), ("", 4)):
+            dialog.search.setText(word)
+            self.assertEqual(sum(not row.isHidden() for row in rows), count, word)
+        rows[2].setSelected(True)
+        # 名前が空いていれば、選んだときに識別名の欄へ入れる
+        self.assertEqual((dialog.name.text(), dialog.reason.text(), dialog.accept_button.isEnabled()), ("同じ名前", "", True))
+        for name, reason in ((" ", "入力してください"), ("別名", "「別名」は"), ("新しい名前", "")):
+            dialog.name.setText(name)
+            self.assertIn(reason, dialog.reason.text())
+            self.assertEqual((bool(dialog.reason.text()), dialog.accept_button.isEnabled()), (bool(reason), not reason), name)
+        rows[2].setSelected(False)
+        self.assertFalse(dialog.accept_button.isEnabled())
+        rows[1].setSelected(True)
+        self.assertEqual(dialog.name.text(), "Old")
+        rows[1].setSelected(False)
+        for row in rows[2:]:
+            row.setSelected(True)
+        self.assertTrue(dialog.accept_button.isEnabled())
+        self.assertFalse(dialog.name.isEnabled())
+        dialog.finish()
+        self.assertEqual({name: document.shared["assets"][name] for name in ("同じ名前", "Same2")}, {
+            "同じ名前": {"kind": "sprite", "path": "Same1/Same1.json"}, "Same2": {"kind": "particle", "path": "Same2/Same2.json"}})
+        # 名前が使われていれば、ファイルの名前にする
+        document.set_shared("assets", {key: item for key, item in document.shared["assets"].items() if key != "Same2"})
+        again = AssetPicker(editor, document, editor.store.root, "sprites", "sprite")
+        self.addCleanup(again.close)
+        again.rows()[3].setSelected(True)
+        self.assertEqual(again.name.text(), "Same2")
+
     def test_assets(self):
         editor = self.editor
         wav(self.root / "Sounds/追加.wav")
         editor.tabs.setCurrentIndex(3)
 
         def pick(dialog):
-            free = [dialog.list.item(index) for index in range(dialog.list.count()) if dialog.list.item(index).flags()]
+            free = [item for item in dialog.rows() if item.flags()]
             self.assertEqual(len(free), 1)
             free[0].setSelected(True)
             self.assertEqual(dialog.name.text(), "追加")
@@ -375,8 +422,8 @@ class Editor(unittest.TestCase):
         self.assertIn("使用中", editor.status_line.text())
         editor.tabs.setCurrentIndex(0)
         editor.asset_list.setCurrentRow(0)
-        self.assertFalse(editor.picture.pixmap().isNull())
-        image = editor.picture.grab().toImage()
+        self.assertIsNotNone(editor.player.motion)
+        image = editor.player.view.grab().toImage()
         self.assertEqual({image.pixelColor(4, 4).name(), image.pixelColor(12, 4).name()},
                          {colors()["checker"], colors()["checker_back"]})
 

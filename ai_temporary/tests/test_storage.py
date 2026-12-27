@@ -220,7 +220,8 @@ except ProjectError as error:
         roots = self.cli("roots-set", "--sprites", str(self.root.parent / "Sprites"), "--sounds", str(self.root.parent / "Sounds"), token=token)
         self.assertEqual(roots["roots"], {"sprites": "../Sprites", "sounds": "../Sounds"})
         self.assertEqual(self.cli("asset-find", token=token), {
-            "sprites": [{"path": "Actor/Actor.json", "kind": "sprite", "assetId": None}], "sounds": [{"path": "音.wav", "assetId": None}]})
+            "sprites": [{"path": "Actor/Actor.json", "kind": "sprite", "name": "", "memo": "", "assetIds": []}],
+            "sounds": [{"path": "音.wav", "assetIds": []}]})
         self.cli("asset-set", "役者", "sprite", "Actor/Actor.json", token=token)
         self.cli("asset-set", "無い", "se", "none.wav", token=token, error="missing_asset_file")
         self.cli("asset-set", "外", "se", "../x.wav", token=token, error="invalid_asset")

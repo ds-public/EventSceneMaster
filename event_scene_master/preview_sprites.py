@@ -1,23 +1,24 @@
-"""SpriteMaster Elements/Atlas の姿勢評価と Qt 描画。"""
+"""SpriteMaster の素材（Elements と Atlas）の読み込みと、複合スプライトの姿勢の計算と描画。"""
 
 from bisect import bisect_right
 import json
+from math import floor
 from pathlib import Path
 
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QBitmap, QImage, QPainter, QRegion, QTransform
 
-from .assets import local_file
+from .assets import described, local_file
 from .easing import ease
 from .runtime import PlaybackError
 from .script import rgba
 
 
 _CONTINUOUS = {"position", "rotation", "scale", "color", "size"}
-_TRANSFORMS = {"position": {"x": 0, "y": 0}, "anchor": {"x": 0.5, "y": 0.5},
-               "pivot": {"x": 0.5, "y": 0.5}, "size": {"width": 0, "height": 0},
-               "scale": 1, "rotation": 0, "visible": True, "priority": 0,
-               "flipX": False, "flipY": False, "color": "#FFFFFFFF"}
+DEFAULTS = {"position": {"x": 0, "y": 0}, "anchor": {"x": 0.5, "y": 0.5},
+            "pivot": {"x": 0.5, "y": 0.5}, "size": {"width": 0, "height": 0},
+            "scale": 1, "rotation": 0, "visible": True, "priority": 0,
+            "flipX": False, "flipY": False, "color": "#FFFFFFFF"}
 
 
 def _key_value(prop, key):
@@ -27,7 +28,7 @@ def _key_value(prop, key):
     return key["value"]
 
 
-def _sample(prop, keys, initial, frame):
+def sample(prop, keys, initial, frame):
     index = bisect_right(keys, frame, key=lambda key: key["frame"])
     prior = keys[index - 1] if index else None
     start = _key_value(prop, prior) if prior is not None else initial
@@ -55,18 +56,28 @@ def _sample(prop, keys, initial, frame):
     return max(0, start + (end - start) * factor)
 
 
-class CompositeSprite:
-    """複合スプライトの定義、画像、アニメーションを読み、描く。"""
+def snapped(transform):
+    """SpriteMaster の PixelSnap と同じく、位置だけを整数のピクセルに揃える。"""
+    return QTransform(transform.m11(), transform.m12(), transform.m21(), transform.m22(),
+                      floor(transform.dx() + 0.5), floor(transform.dy() + 0.5))
+
+
+class SpriteAsset:
+    """複合スプライトとパーティクルに共通の、定義、画像、アニメーションの読み込み。"""
+
+    TYPE, LABEL = "", ""
 
     def __init__(self, path):
         path = Path(path)
         self.definition = json.loads(path.read_bytes())
-        if self.definition.get("type") != "CompositeSprite" or self.definition.get("formatVersion") != 2:
-            raise PlaybackError("unsupported_asset", f"複合スプライト（形式版 2）ではありません: {path}")
+        if self.definition.get("type") != self.TYPE or self.definition.get("formatVersion") != 2:
+            raise PlaybackError("unsupported_asset", f"{self.LABEL}（形式版 2）ではありません: {path}")
         self.elements = self.definition["elements"]
         self.images = {}
         self.animations = {}
+        self.about = {}
         self._tints = {}
+        self._solid = {}
         images = {item["image"] for item in self.elements if item.get("image")}
         for source in sorted((path.parent / "Animations").glob("*.json")):
             data = json.loads(source.read_bytes())
@@ -74,6 +85,7 @@ class CompositeSprite:
             extent = max([0, *(key["frame"] for key in data.get("events", [])),
                           *(key["frame"] for track in tracks.values() for field, keys in track.items()
                             if field != "elementId" for key in keys)])
+            self.about[source.stem] = described(data)
             self.animations[source.stem] = (data.get("durationFrames", extent), tracks)
             images |= {key["value"] for track in tracks.values() for key in track.get("image", []) if key["value"]}
         if "atlas_image" not in self.definition:
@@ -92,18 +104,13 @@ class CompositeSprite:
             raise PlaybackError("invalid_image", f"PNG を開けません: {path}")
         return image.convertToFormat(QImage.Format.Format_RGBA8888)
 
-    def duration(self, name):
-        if name not in self.animations:
-            raise PlaybackError("unknown_animation", f"アニメーション「{name}」がありません")
-        return self.animations[name][0] / 60
-
     def _tinted(self, name, tint):
         image = self.images[name]
         if tint == (255, 255, 255, 255):
             return image
         key = name, tint
         if key not in self._tints:
-            if len(self._tints) >= 32:
+            if len(self._tints) >= 256:
                 self._tints.clear()
             result = image.copy()
             pixels = result.bits()
@@ -114,6 +121,37 @@ class CompositeSprite:
             self._tints[key] = result
         return self._tints[key]
 
+    def draw(self, painter, name, size, pivot, tint):
+        """上が正の座標で、基準点を原点に置いて描く。"""
+        (width, height), image = size, self._tinted(name, tint)
+        painter.scale(1, -1)
+        painter.drawImage(QRectF(-width * pivot["x"], -height * (1 - pivot["y"]), width, height), image)
+
+    def solid(self, name, size, pivot):
+        """draw で描く範囲のうち、透明な縁を除いた部分。"""
+        if name not in self._solid:
+            image = self.images[name]
+            area = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
+            self._solid[name] = (area.x() / image.width(), area.y() / image.height(),
+                                 area.width() / image.width(), area.height() / image.height())
+        (left, top, wide, high), (width, height) = self._solid[name], size
+        return QRectF((left - pivot["x"]) * width, (1 - pivot["y"] - top - high) * height, wide * width, high * height)
+
+
+class CompositeSprite(SpriteAsset):
+    """複合スプライトの姿勢を計算し、描く。"""
+
+    TYPE, LABEL = "CompositeSprite", "複合スプライト"
+
+    def duration(self, name):
+        if name not in self.animations:
+            raise PlaybackError("unknown_animation", f"アニメーション「{name}」がありません")
+        return self.animations[name][0] / 60
+
+    @property
+    def additive(self):
+        return self.definition.get("blendMode") == "Additive"
+
     def _elements_at(self, animations):
         layers = []
         for name, frame in animations:
@@ -121,39 +159,69 @@ class CompositeSprite:
             layers.append((tracks, min(frame, duration)))
         result = []
         for item in self.elements:
-            base = {**_TRANSFORMS, **item}
+            base = {**DEFAULTS, **item}
             pose = dict(base)
             for tracks, frame in layers:
                 for field, keys in tracks.get(item["id"], {}).items():
                     if field != "elementId" and keys:
-                        pose[field] = _sample(field, keys, base.get(field), frame)
+                        pose[field] = sample(field, keys, base.get(field), frame)
             result.append(pose)
         return result
 
-    def paint(self, painter, pose, animations=()):
-        """position（既定は原点）に描く。animations は (名前, フレーム) を、弱い順に並べる。"""
-        elements = self._elements_at(animations)
-        roots = [item for item in elements if item.get("parentId") is None]
-        if not roots:
-            return
-        primary = roots[0]
+    def _origin(self):
+        """最初のルートの、基本姿勢の位置。"""
+        root = next((item for item in self.elements if item.get("parentId") is None), {})
+        origin = root.get("position", DEFAULTS["position"])
+        return origin["x"], origin["y"]
+
+    def _outer(self, pose):
+        """基本姿勢の基準ルートを position に合わせる変換。アニメーションのルートの移動は残る。"""
+        x, y = self._origin()
         scale = pose.get("scale", 1)
         outer = QTransform()
         outer.translate(*pose.get("position", (0, 0)))
         outer.rotate(pose.get("rotation", 0))
         outer.scale(-scale if pose.get("flip") else scale, scale)
-        # 基本姿勢の基準ルートを原点に合わせ、アニメーションのルート移動は維持する。
-        base = next(item for item in self.elements if item["id"] == primary["id"])
-        origin = base.get("position", _TRANSFORMS["position"])
-        outer.translate(-origin["x"], -origin["y"])
+        outer.translate(-x, -y)
+        return outer
+
+    @staticmethod
+    def _placed(elements, outer):
+        """画像のある要素の (要素, 変換) を、奥から順に返す。"""
         children = {}
         for item in elements:
             children.setdefault(item.get("parentId"), []).append(item)
         for branch in children.values():
             branch.sort(key=lambda item: item["priority"])
+        # 奥側の子、親、手前側の子の順。深い階層でも Python の再帰を消費しない。
+        tasks = [(item, None, outer, False) for item in reversed(children.get(None, []))]
+        while tasks:
+            item, parent, transform, ready = tasks.pop()
+            if not item["visible"] or not item["scale"]:
+                continue
+            if ready:
+                if item.get("image") is not None:
+                    yield item, transform
+                continue
+            matrix = QTransform(transform)
+            x, y = item["position"]["x"], item["position"]["y"]
+            if parent is not None:
+                x += (item["anchor"]["x"] - parent["pivot"]["x"]) * parent["size"]["width"]
+                y += (item["anchor"]["y"] - parent["pivot"]["y"]) * parent["size"]["height"]
+            matrix.translate(x, y)
+            matrix.rotate(item["rotation"])
+            matrix.scale(item["scale"] * (-1 if item["flipX"] else 1), item["scale"] * (-1 if item["flipY"] else 1))
+            branch = children.get(item["id"], [])
+            tasks.extend((child, item, matrix, False) for child in reversed(branch) if child["priority"] >= 0)
+            tasks.append((item, parent, matrix, True))
+            tasks.extend((child, item, matrix, False) for child in reversed(branch) if child["priority"] < 0)
 
+    def paint(self, painter, pose, animations=(), snap=False):
+        """position（既定は原点）に描く。animations は (名前, フレーム) を、弱い順に並べる。
+
+        snap は、SpriteMaster のプレビューと同じく、要素の位置を整数のピクセルに揃えるか。
+        """
         opacity = pose.get("alpha", 1)
-        additive = self.definition.get("blendMode") == "Additive"
         group = self.definition.get("useGroupOpacity", False) and opacity != 1
         layer = None
         destination = painter
@@ -164,39 +232,15 @@ class CompositeSprite:
             destination.setWorldTransform(painter.worldTransform())
         destination.save()
         try:
-            if additive:
+            if self.additive:
                 destination.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             destination.setOpacity(1 if group else opacity)
-            # 奥側の子、親、手前側の子の順。深い階層でも Python の再帰を消費しない。
-            tasks = [(item, None, outer, False) for item in reversed(children.get(None, []))]
-            while tasks:
-                item, parent, transform, draw = tasks.pop()
-                if not item["visible"] or not item["scale"]:
-                    continue
-                if not draw:
-                    matrix = QTransform(transform)
-                    offset = item["position"]
-                    x, y = offset["x"], offset["y"]
-                    if parent is not None:
-                        x += (item["anchor"]["x"] - parent["pivot"]["x"]) * parent["size"]["width"]
-                        y += (item["anchor"]["y"] - parent["pivot"]["y"]) * parent["size"]["height"]
-                    matrix.translate(x, y)
-                    matrix.rotate(item["rotation"])
-                    matrix.scale(item["scale"] * (-1 if item["flipX"] else 1),
-                                 item["scale"] * (-1 if item["flipY"] else 1))
-                    branch = children.get(item["id"], [])
-                    tasks.extend((child, item, matrix, False) for child in reversed(branch) if child["priority"] >= 0)
-                    tasks.append((item, parent, matrix, True))
-                    tasks.extend((child, item, matrix, False) for child in reversed(branch) if child["priority"] < 0)
-                elif item.get("image") is not None:
-                    width, height = item["size"]["width"], item["size"]["height"]
-                    pivot = item["pivot"]
-                    destination.save()
-                    destination.setWorldTransform(transform, True)
-                    destination.scale(1, -1)
-                    destination.drawImage(QRectF(-width * pivot["x"], -height * (1 - pivot["y"]), width, height),
-                                          self._tinted(item["image"], rgba(item["color"])))
-                    destination.restore()
+            for item, transform in self._placed(self._elements_at(animations), self._outer(pose)):
+                destination.save()
+                destination.setWorldTransform(snapped(transform) if snap else transform, True)
+                self.draw(destination, item["image"], (item["size"]["width"], item["size"]["height"]), item["pivot"],
+                          rgba(item["color"]))
+                destination.restore()
         finally:
             destination.restore()
             if group:
@@ -205,25 +249,24 @@ class CompositeSprite:
             painter.save()
             painter.resetTransform()
             painter.setOpacity(opacity)
-            if additive:
+            if self.additive:
                 painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             painter.drawImage(0, 0, layer)
             painter.restore()
 
-    def thumbnail(self, side):
-        """何もない部分を除き、side に収めた画像。"""
-        image = QImage(1024, 1024, QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(0)
-        painter = QPainter(image)
-        painter.translate(512, 512)
-        painter.scale(1, -1)
-        self.paint(painter, {})
-        painter.end()
-        area = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
-        if area.isEmpty():
-            return image.copy(0, 0, 1, 1)
-        found = image.copy(area)
-        scale = min(side / area.width(), side / area.height())
-        # 小さなドット絵は、整数倍に拡大する
-        scale = int(scale) if scale >= 1 else scale
-        return found.scaled(max(1, round(area.width() * scale)), max(1, round(area.height() * scale)))
+    def paint_still(self, painter, animations=()):
+        """SpriteMaster のプレビューと同じ位置に描く。"""
+        self.paint(painter, {"position": self._origin()}, animations, snap=True)
+
+    def area(self):
+        """基本姿勢とすべてのアニメーションで、絵が届く範囲。途中の時刻を抜き出して調べる。"""
+        found = QRectF()
+        moments = [()]
+        for name, (duration, _) in self.animations.items():
+            count = max(1, min(40, round(duration / 3)))
+            moments += [((name, duration * step / count),) for step in range(count + 1)]
+        for animations in moments:
+            for item, transform in self._placed(self._elements_at(animations), QTransform()):
+                size = item["size"]["width"], item["size"]["height"]
+                found |= snapped(transform).mapRect(self.solid(item["image"], size, item["pivot"]))
+        return found

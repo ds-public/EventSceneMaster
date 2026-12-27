@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .assets import ROOTS, AssetError, AssetLibrary, relative_root
@@ -21,6 +21,7 @@ KIND_LABELS = {"sprite": "スプライト", "particle": "パーティクル", "s
 MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges": "外側から", "left": "左から", "right": "右から",
                  "top": "上から", "bottom": "下から"}
 ITEM = Qt.ItemDataRole.UserRole
+PROBLEM_STYLE = "color: #D9534F;"
 assert set(MOTION_LABELS) == set(MOTIONS)
 
 
@@ -41,10 +42,10 @@ class _Dialog(QDialog):
 
     def finish_layout(self):
         self.notice = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-        self.notice.setStyleSheet("color: #D9534F;")
+        self.notice.setStyleSheet(PROBLEM_STYLE)
         self.layout_.addWidget(self.notice)
         buttons = QDialogButtonBox()
-        put(buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole), self.accept_tip)
+        self.accept_button = put(buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole), self.accept_tip)
         put(buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole), "何も変えずに閉じます（Esc）")
         buttons.accepted.connect(self.finish)
         buttons.rejected.connect(self.reject)
@@ -128,50 +129,76 @@ class RootSettings(_Dialog):
 
 
 class AssetPicker(_Dialog):
-    """ルートフォルダにある候補から選んで登録する。複数を選ぶと、ファイルの名前を ID にする。"""
+    """ルートフォルダにある候補から選んで登録する。複数を選ぶと、それぞれの名前を識別名にする。"""
 
     accept_text, accept_tip = "登録する", "選んだ素材を一覧に加えます。素材のファイルは複製しません"
 
     def __init__(self, parent, document, project, root, kind):
         super().__init__(parent, f"{KIND_LABELS[kind]}の登録")
         self.document, self.kind = document, kind
-        self.resize(560, 520)
         library = AssetLibrary(project, document.shared)
         found = library.find(root)
+        # 音声のファイルには、名前と種別の情報がない
+        sprites = root == "sprites"
+        self.resize(920 if sprites else 620, 520)
         self.layout_.addWidget(QLabel(f"素材のフォルダ: {library.root(root)}", wordWrap=True))
-        self.search = QLineEdit(placeholderText="名前で絞り込む", clearButtonEnabled=True)
-        put(self.search, "ファイルの名前の一部を入力すると、候補を絞り込みます")
+        words = "パス、名前、識別名" if sprites else "パス、識別名"
+        self.search = QLineEdit(placeholderText=f"{words}で絞り込む", clearButtonEnabled=True)
+        put(self.search, f"{words}の一部を入力すると、候補を絞り込みます")
         self.layout_.addWidget(self.search)
-        self.list = put(QListWidget(), "Ctrl か Shift を押しながら選ぶと、まとめて登録できます")
+        self.list = put(QTreeWidget(rootIsDecorated=False, uniformRowHeights=True, allColumnsShowFocus=True),
+                        "Ctrl か Shift を押しながら選ぶと、まとめて登録できます")
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.setHeaderLabels(["パス", *(("名前", "種別") if sprites else ()), "登録", "識別名"])
         for item in found:
-            text = item["path"] + ("　［パーティクル］" if item.get("kind") == "particle" else "")
-            row = QListWidgetItem(text + (f"　（登録済み: {item['assetId']}）" if item["assetId"] else ""))
-            row.setData(ITEM, item)
-            if item["assetId"]:
+            ids = item["assetIds"]
+            about = (item["name"], "パーティクル" if item["kind"] == "particle" else "複合スプライト") if sprites else ()
+            row = QTreeWidgetItem([item["path"], *about, "登録済み" if ids else "未登録", "、".join(ids)])
+            row.setData(0, ITEM, item)
+            for column in range(self.list.columnCount()):
+                row.setToolTip(column, item.get("memo", ""))
+            if ids:
                 row.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.list.addItem(row)
+            self.list.addTopLevelItem(row)
+        for column in range(self.list.columnCount() - 1):
+            self.list.resizeColumnToContents(column)
+            self.list.setColumnWidth(column, min(self.list.columnWidth(column) + 16, 320))
         self.layout_.addWidget(self.list, 1)
         form = QFormLayout()
-        self.name = put(QLineEdit(), "命令で素材を選ぶときの名前", "複数を選んだときは、ファイルの名前を使います")
-        form.addRow("ID", self.name)
+        self.name = put(QLineEdit(), "命令で素材を選ぶときの名前。このプロジェクトの中で、重ならないように付けます",
+                        "素材を 1 つだけ選ぶと、入力できます")
+        form.addRow("プロジェクト内のユニークな識別名", self.name)
+        self.reason = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText, styleSheet=PROBLEM_STYLE)
+        # 理由が出ても消えても、部品の位置を変えない
+        self.reason.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.reason.setFixedHeight(self.reason.fontMetrics().lineSpacing() * 2)
+        form.addRow("", self.reason)
         self.layout_.addLayout(form)
         self.finish_layout()
         self.search.textChanged.connect(self.filter)
         self.list.itemSelectionChanged.connect(self.sync)
+        self.name.textChanged.connect(self.check)
+        self.sync()
         if not found:
             self.notice.setText("素材のフォルダに、候補がありません")
 
+    def rows(self):
+        return [self.list.topLevelItem(index) for index in range(self.list.topLevelItemCount())]
+
     def filter(self, text):
-        for index in range(self.list.count()):
-            row = self.list.item(index)
-            row.setHidden(text.casefold() not in row.text().casefold())
+        for row in self.rows():
+            item = row.data(0, ITEM)
+            words = (item["path"], item.get("name", ""), *item["assetIds"])
+            row.setHidden(not any(text.casefold() in word.casefold() for word in words))
 
     def picked(self):
-        return [row.data(ITEM) for row in self.list.selectedItems()]
+        return [row.data(0, ITEM) for row in self.rows() if row.isSelected()]
 
-    def unique(self, path, used):
-        stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    def unique(self, item, used):
+        """識別名の初めの値。SpriteMaster で付けた名前が使えなければ、ファイルの名前から作る。"""
+        if (name := item.get("name", "").strip()) and name not in used:
+            return name
+        stem = item["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]
         name, number = stem, 2
         while name in used:
             name, number = f"{stem}{number}", number + 1
@@ -179,19 +206,35 @@ class AssetPicker(_Dialog):
 
     def sync(self):
         picked = self.picked()
-        self.name.setEnabled(len(picked) < 2)
-        self.name.setText(self.unique(picked[0]["path"], self.document.shared["assets"]) if len(picked) == 1 else
-                          "（ファイルの名前を使います）" if picked else "")
+        self.name.setEnabled(len(picked) == 1)
+        self.name.setText(self.unique(picked[0], self.document.shared["assets"]) if len(picked) == 1 else
+                          "（それぞれの名前を使います）" if picked else "")
+        self.check()
+
+    def problem(self):
+        """登録できない理由。登録できれば空。"""
+        picked, name = self.picked(), self.name.text().strip()
+        if not picked:
+            return "登録する素材を選んでください"
+        if len(picked) == 1 and not name:
+            return "識別名を入力してください"
+        if len(picked) == 1 and name in self.document.shared["assets"]:
+            return f"「{name}」は、このプロジェクトのほかの素材で使っています。別の識別名にしてください"
+        return ""
+
+    def check(self):
+        problem = self.problem()
+        self.reason.setText(problem)
+        self.accept_button.setProperty("tipsReason", problem)
+        self.accept_button.setEnabled(not problem)
 
     def apply(self):
+        if problem := self.problem():
+            raise ValueError(problem)
         picked = self.picked()
-        if not picked:
-            raise ValueError("登録する素材を選んでください")
         assets, names = dict(self.document.shared["assets"]), []
         for item in picked:
-            name = self.name.text().strip() if len(picked) == 1 else self.unique(item["path"], assets)
-            if name in assets:
-                raise ValueError(f"同じ ID の素材があります: {name}")
+            name = self.name.text().strip() if len(picked) == 1 else self.unique(item, assets)
             assets[name] = {"kind": item.get("kind", self.kind), "path": item["path"]}
             names.append(name)
         self.document.set_shared("assets", assets)
@@ -209,8 +252,8 @@ class AssetSettings(_Dialog):
         root = ROOTS[entry["kind"]]
         form = QFormLayout()
         self.layout_.addLayout(form)
-        self.name = put(QLineEdit(asset_id), "素材の名前。変えると、この素材を使う命令も変わります")
-        form.addRow("ID", self.name)
+        self.name = put(QLineEdit(asset_id), "命令で素材を選ぶときの名前。変えると、この素材を使う命令も変わります")
+        form.addRow("識別名", self.name)
         self.kind = QComboBox()
         for kind in (entry["kind"],) if root == "sprites" else (kind for kind, item in ROOTS.items() if item == root):
             self.kind.addItem(KIND_LABELS[kind], kind)
@@ -359,7 +402,7 @@ class EffectEditor(QDialog):
         self.canvas = PreviewCanvas(resolution["width"], resolution["height"])
         right.addWidget(self.canvas, 1)
         self.notice = QLabel(wordWrap=True)
-        self.notice.setStyleSheet("color: #D9534F;")
+        self.notice.setStyleSheet(PROBLEM_STYLE)
         right.addWidget(self.notice)
         row = QHBoxLayout()
         right.addLayout(row)

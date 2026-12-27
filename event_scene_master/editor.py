@@ -5,14 +5,15 @@ from pathlib import Path
 import sqlite3
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
-from .assets import ROOTS, AssetError, AssetLibrary
+from .asset_player import AssetPlayer
+from .assets import ROOTS, AssetError, AssetLibrary, identity, titles
 from .backup import drop_backup, read_backup, write_backup
 from .commands import COMMANDS
 from .deploy import deploy
@@ -24,7 +25,6 @@ from .editor_fields import RowForm
 from .preferences import preferences
 from .preview import PreviewWindow, show_in_work_area
 from .preview_audio import QtAudio
-from .preview_sprites import CompositeSprite
 from .project_file import read_project
 from .qt_dialogs import FileDialog
 from .script import Checker, check_row, first_script, script_role
@@ -41,7 +41,6 @@ ROLES = {"event": "イベントの起点", "middle": "途中のスクリプト�
          "unused": "どこからも使われていない"}
 # 素材の一覧のタブ（表示、含める種別）。最初の種別を、登録するときに付ける
 TABS = (("スプライト", ("sprite", "particle")), ("SE", ("se",)), ("BGM", ("bgm",)), ("Jingle", ("jingle",)))
-THUMBNAIL = 110
 # バックアップの間隔（分）の選択肢と、既定。0 はバックアップしない。
 BACKUP_INTERVALS, DEFAULT_BACKUP_INTERVAL = (0, 5, 10, 30, 60), 10
 NOT_CHOSEN = "行を選んでいません"
@@ -54,20 +53,6 @@ MENU_TIPS = {
     "閉じる": "この画面を閉じます。保存していない変更があれば、保存するか尋ねます",
     "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
 }
-
-
-class _Picture(QLabel):
-    """素材の見本。透明な部分が分かるよう、画像の下を市松模様にする。"""
-
-    def paintEvent(self, event):
-        if not self.pixmap().isNull():
-            tint, painter, side = colors(), QPainter(self), 8
-            painter.fillRect(self.rect(), QColor(tint["checker"]))
-            for y in range(0, self.height(), side):
-                for x in range(y // side % 2 * side, self.width(), side * 2):
-                    painter.fillRect(x, y, side, side, QColor(tint["checker_back"]))
-            painter.end()
-        super().paintEvent(event)
 
 
 class EditorWindow(QWidget):
@@ -191,20 +176,19 @@ class EditorWindow(QWidget):
         self.asset_list.currentItemChanged.connect(lambda *_: self._show_asset())
         self.asset_list.itemDoubleClicked.connect(lambda _: self.asset_settings())
         layout.addWidget(self.asset_list, 1)
-        self.picture = _Picture(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        self.picture.setFixedHeight(THUMBNAIL + 6)
-        layout.addWidget(self.picture)
         self.listen_button = put(QPushButton("▶ 試聴"), "選んでいる音声を再生します。もう一度押すと止まります", "素材を選んでいません")
         self.listen_button.clicked.connect(lambda: self.listen())
         layout.addWidget(self.listen_button)
         row = QHBoxLayout()
         layout.addLayout(row)
         self.asset_buttons = self._buttons(row, ("登録", self.add_asset, "素材のフォルダにあるファイルを、使えるようにします"),
-                                           ("設定", self.asset_settings, "選んでいる素材の ID、種別、ファイルを変えます", "素材を選んでいません"),
+                                           ("設定", self.asset_settings, "選んでいる素材の識別名、種別、ファイルを変えます", "素材を選んでいません"),
                                            ("削除", self.remove_asset, "選んでいる素材の登録を消します。ファイルは消しません", "素材を選んでいません"))
         row.addStretch()
         side.addWidget(bottom)
-        side.setSizes([380, 420])
+        self.player = AssetPlayer()
+        side.addWidget(self.player)
+        side.setSizes([240, 210, 360])
         put_borders(side)
         self.audio, self._listening = QtAudio(self), False
         return side
@@ -351,6 +335,7 @@ class EditorWindow(QWidget):
             self._preview = None
         if enabled:
             self.stop_listening()
+            self.player.halt()
             Tips.shared().hide()
         self.panel.setEnabled(not enabled)
         self.menu_bar.setEnabled(not enabled)
@@ -502,7 +487,8 @@ class EditorWindow(QWidget):
             if item.script == self.active_id:
                 found.setdefault(item.row, []).append(item)
         self._syncing = True
-        self.table.script.show(self.rows, found, self.names, document.shared["effects"])
+        self.table.script.show(self.rows, found, self.names, document.shared["effects"],
+                               lambda instance: titles(self.checker.instance_animations(instance) or {}))
         chosen = chosen or ([0] if self.rows else [])
         if chosen != self.table.chosen():
             self.table.choose(chosen)
@@ -618,7 +604,8 @@ class EditorWindow(QWidget):
                 names = list(dict.fromkeys([name for name in own if name in self.checker.sources] + sorted(self.checker.sources)))
                 names = [name for name in names if name]
             case "animation":
-                names = self.checker.instance_animations(row["parameters"].get("instance", "")) or []
+                found = self.checker.instance_animations(row["parameters"].get("instance", "")) or {}
+                return [(name, text, identity(name, found[name])) for name, text in titles(found).items()]
         return [(name, name) for name in names]
 
     # --- 行の編集 ---
@@ -781,7 +768,7 @@ class EditorWindow(QWidget):
         self._show_asset()
 
     def _show_asset(self):
-        """選んだ素材の画像か、試聴のボタンを示す。"""
+        """選んだ素材のプレビューか、試聴のボタンを示す。"""
         asset_id, sound = self._asset(), self.tabs.currentIndex() > 0
         entry = self.document.shared["assets"].get(asset_id)
         shown = asset_id, tuple(entry.values()) if entry else None, tuple(self.document.shared["roots"].values()), sound
@@ -791,19 +778,16 @@ class EditorWindow(QWidget):
             return
         self._shown_asset = shown
         self.stop_listening()
-        self.picture.setVisible(not sound)
+        self.player.setVisible(not sound)
         self.listen_button.setVisible(sound)
         self.listen_button.setEnabled(entry is not None)
-        self.picture.clear()
         if sound or entry is None:
-            return
-        if entry["kind"] == "particle":
-            self.picture.setText("パーティクルの表示には、まだ対応していません")
+            self.player.clear("" if sound else "素材を選んでいません")
             return
         try:
-            self.picture.setPixmap(QPixmap.fromImage(CompositeSprite(self.library.file(asset_id)).thumbnail(THUMBNAIL)))
-        except (ValueError, KeyError, TypeError, OSError) as error:
-            self.picture.setText(str(error))
+            self.player.open(entry["kind"], self.library.file(asset_id))
+        except (AssetError, OSError) as error:
+            self.player.clear(str(error))
 
     def listen(self):
         if self._listening:
@@ -913,6 +897,7 @@ class EditorWindow(QWidget):
         if self.active_id is None:
             return
         self.stop_listening()
+        self.player.halt()
         if self._preview is not None:
             self._preview.close()
         snapshot = {**self._snapshot, "scripts": self.document.scripts, "shared": self.document.shared}
@@ -958,6 +943,7 @@ class EditorWindow(QWidget):
         self.timer.stop()
         self.keeper.stop()
         self.stop_listening()
+        self.player.halt()
         if self._preview is not None:
             self._preview.close()
         self.store.close_editor(self.editor_id)

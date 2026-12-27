@@ -20,6 +20,8 @@ def restore_theme(settings):
     name = settings.value(THEME)
     if name in THEMES:
         set_theme(name)
+        # 配色の変更は、後から届く通知で終わる。窓を作る前に済ませないと、keep_accent の色が窓に届かない
+        QApplication.processEvents()
 
 
 def set_theme(name):

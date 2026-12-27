@@ -13,7 +13,7 @@ from runtime_support import goto, row, script, shared
 
 
 class Script(unittest.TestCase):
-    def codes(self, *rows, data=None, others=(), animations=lambda asset: ["Idle"]):
+    def codes(self, *rows, data=None, others=(), animations=lambda asset: {"Idle": {"name": "", "memo": ""}}):
         target = script("A", *rows)
         return [(item.code, item.row, item.parameter) for item in
                 Checker([target, *others], data or shared(), animations).script(target)]

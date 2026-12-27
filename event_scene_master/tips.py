@@ -216,6 +216,26 @@ def put(widget, text, reason=""):
     return widget
 
 
+def put_choice(box, text):
+    """選択欄の説明。選んでいる項目に説明があれば、それを示す。一覧の項目の説明も、重ねるとすぐに示す。"""
+    tips, view = Tips.shared(), box.view()
+
+    def follow(*_):
+        box.setToolTip(box.currentData(Qt.ItemDataRole.ToolTipRole) or text)
+
+    def enter(index):
+        rect = view.visualRect(index)
+        tips.show(view.viewport(), index.data(Qt.ItemDataRole.ToolTipRole),
+                  QRect(view.viewport().mapToGlobal(rect.topLeft()), rect.size()), True)
+
+    put(box, text)
+    follow()
+    box.currentIndexChanged.connect(follow)
+    view.setMouseTracking(True)
+    view.entered.connect(enter)
+    watch(view.viewport())
+
+
 def put_inside(box, text, reason=""):
     """複数の部品をまとめた入力欄で、説明のない部品に付ける。"""
     for widget in (box, *box.findChildren(QWidget)):

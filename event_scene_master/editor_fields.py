@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from .commands import COMMANDS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, value
 from .theme import colors
-from .tips import put, put_inside
+from .tips import put, put_choice, put_inside
 
 EMPTY = "（選んでください）"
 
@@ -33,15 +33,17 @@ def _guard(widget):
 
 
 def combo(options, current, changed):
-    """options は [(値, 表示)]。今の値が候補になければ、その値も示す。"""
+    """options は [(値, 表示)] か [(値, 表示, 説明)]。今の値が候補になければ、その値も示す。"""
     box = _guard(QComboBox())
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     if current in (None, ""):
         box.addItem(EMPTY, "")
-    elif current not in [item for item, _ in options]:
+    elif current not in [item for item, *_ in options]:
         box.addItem(f"{current}（見つかりません）", current)
-    for item, text in options:
+    for item, text, *tip in options:
         box.addItem(text, item)
+        if tip:
+            box.setItemData(box.count() - 1, tip[0], Qt.ItemDataRole.ToolTipRole)
     box.setCurrentIndex(max(0, box.findData(current if current is not None else "")))
     box.activated.connect(lambda _: changed(box.currentData()))
     return box
@@ -76,7 +78,7 @@ def _pair(*widgets):
 class RowForm(QWidget):
     """1 行分の入力欄。値を変えるたびに changed({項目: 値}, 入力欄を作り直すか) を送る。
 
-    choices(型, パラメータ, 行) は、選択式の型の候補を [(値, 表示)] で返す。
+    choices(型, パラメータ, 行) は、選択式の型の候補を [(値, 表示)] か [(値, 表示, 説明)] で返す。
     """
 
     changed = Signal(dict, bool)
@@ -113,6 +115,8 @@ class RowForm(QWidget):
                 form.addRow(names.parameter(parameter.name) + suffix, widget)
             if isinstance(widget, QPlainTextEdit):
                 put(widget, parameter.description)
+            elif isinstance(widget, QComboBox):
+                put_choice(widget, parameter.description)
             else:
                 put_inside(widget, parameter.description, "「現在の値から始める」を選んでいます")
             self.controls[parameter.name] = widget

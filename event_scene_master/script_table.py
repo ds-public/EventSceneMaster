@@ -17,8 +17,11 @@ PARTS = Qt.ItemDataRole.UserRole
 MISSING = "（未設定）"
 
 
-def summary(row, names, effects):
-    """入力値の要約。[(項目名, 表示名, 値)]。既定値のままの、省いても分かるものは除く。"""
+def summary(row, names, effects, animations=lambda instance: {}):
+    """入力値の要約。[(項目名, 表示名, 値)]。既定値のままの、省いても分かるものは除く。
+
+    animations は、インスタンス名から、アニメーションの {ID: 表示名} を返す関数。
+    """
     command = COMMANDS.get(row["command"])
     if command is None:
         return [(name, name, str(item)) for name, item in row["parameters"].items()]
@@ -28,6 +31,8 @@ def summary(row, names, effects):
         blank = item is None or item == "" or item == []
         if blank and not parameter.required or not blank and item == parameter.default and not parameter.always_shown:
             continue
+        if parameter.type == "animation" and isinstance(item, str):
+            item = animations(row["parameters"].get("instance", "")).get(item, item)
         parts.append((parameter.name, names.parameter(parameter.name),
                       MISSING if blank else _text(parameter, item, names, effects)))
     known = {parameter.name for parameter in command.parameters}
@@ -56,14 +61,14 @@ class ScriptModel(QAbstractTableModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.rows, self.problems, self.names, self.effects = [], {}, None, {}
+        self.rows, self.problems, self.names, self.effects, self.animations = [], {}, None, {}, None
 
-    def show(self, rows, problems, names, effects):
+    def show(self, rows, problems, names, effects, animations):
         """problems は {行: [問題]}。行の数が同じなら、選択を保ったまま描き直す。"""
         same = len(rows) == len(self.rows)
         if not same:
             self.beginResetModel()
-        self.rows, self.problems, self.names, self.effects = rows, problems, names, effects
+        self.rows, self.problems, self.names, self.effects, self.animations = rows, problems, names, effects, animations
         if not same:
             self.endResetModel()
         elif rows:
@@ -92,12 +97,15 @@ class ScriptModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             return "\n".join(item.message for item in self.problems.get(index.row(), ())) or None
         if role == PARTS and column == PARAMETERS:
-            return summary(row, self.names, self.effects)
+            return self._summary(row)
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             return None
         if column == PARAMETERS:
-            return "　".join(f"{label} {text}" for _, label, text in summary(row, self.names, self.effects))
+            return "　".join(f"{label} {text}" for _, label, text in self._summary(row))
         return (row.get("label", ""), self.names.command(row["command"]), "", row.get("memo", ""))[column]
+
+    def _summary(self, row):
+        return summary(row, self.names, self.effects, self.animations)
 
     def flags(self, index):
         flags = super().flags(index)

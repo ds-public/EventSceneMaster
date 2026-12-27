@@ -3,6 +3,7 @@
 素材は複製しない。中身の読み込みは、プレビュー（preview_sprites.py と preview_audio.py）が行う。
 """
 
+from collections import Counter
 from hashlib import sha256
 import json
 import os
@@ -13,6 +14,8 @@ import re
 ROOTS = {"sprite": "sprites", "particle": "sprites", "se": "sounds", "bgm": "sounds", "jingle": "sounds"}
 _SPRITE_TYPES = {"CompositeSprite": "sprite", "Particle": "particle"}
 _SOUND_SUFFIXES = {".wav", ".ogg"}
+# 説明のうち、TIPS に示す行数
+_MEMO_LINES = 15
 
 
 class AssetError(ValueError):
@@ -67,6 +70,26 @@ def relative_root(project: Path, folder: Path) -> str:
         raise AssetError("invalid_root", folder, "素材のルートフォルダは、プロジェクトと同じドライブに置いてください。") from error
 
 
+def described(data) -> dict:
+    """SpriteMaster で付けた名前と説明。任意の項目で、以前のデータにはない。"""
+    data = data if isinstance(data, dict) else {}
+    return {key: value if isinstance(value := data.get(key), str) else "" for key in ("name", "memo")}
+
+
+def titles(items: dict) -> dict:
+    """ID と、画面に示す名前の対応。名前の順に並べ、名前がなければ ID を示し、重なるときは ID を添える。"""
+    names = {key: item["name"].strip() or key for key, item in items.items()}
+    count = Counter(names.values())
+    names = {key: name if count[name] == 1 else f"{name}（{key}）" for key, name in names.items()}
+    return dict(sorted(names.items(), key=lambda item: (item[1].casefold(), item[0])))
+
+
+def identity(key: str, item: dict) -> str:
+    """名前で示した項目に添える、ID と説明。"""
+    lines = item["memo"].splitlines()
+    return "\n".join([f"ID: {key}", *lines[:_MEMO_LINES], *["…"] * (len(lines) > _MEMO_LINES)])
+
+
 class AssetLibrary:
     """プロジェクトの素材の表と、実際のファイルをつなぐ。"""
 
@@ -99,22 +122,28 @@ class AssetLibrary:
             return str(error)
         return ""
 
-    def animations(self, asset_id: str) -> list[str] | None:
-        """アニメーション名の一覧。ファイルが見つからなければ None。"""
+    def animations(self, asset_id: str) -> dict | None:
+        """アニメーションの {ID: 名前と説明}。ファイルが見つからなければ None。"""
         if asset_id not in self._animations:
             try:
                 folder = self.file(asset_id).parent / "Animations"
-                found = sorted(path.stem for path in folder.glob("*.json"))
+                found = {path.stem: described(_read(path)) for path in sorted(folder.glob("*.json"))}
             except (AssetError, OSError):
                 found = None
             self._animations[asset_id] = found
         return self._animations[asset_id]
 
     def find(self, name: str) -> list[dict]:
-        """ルートフォルダの中にある候補。音声の種別は、登録するときに決めるため付けない。"""
+        """ルートフォルダの中にある候補。
+
+        name と memo は、SpriteMaster で付けた名前と説明。重なることがあるため、表示と識別名の初めの値に使い、
+        素材の識別には使わない。
+        音声の種別は、登録するときに決めるため付けない。
+        """
         root = self.root(name)
-        registered = {(ROOTS[item["kind"]], item["path"].replace("\\", "/")): key
-                      for key, item in self.shared["assets"].items()}
+        registered = {}
+        for key, item in sorted(self.shared["assets"].items()):
+            registered.setdefault((ROOTS[item["kind"]], item["path"].replace("\\", "/")), []).append(key)
         found = []
         for folder, folders, files in os.walk(root):
             # 制作ツールの管理用のフォルダは調べない
@@ -123,22 +152,30 @@ class AssetLibrary:
                 path = Path(folder) / file
                 item = {"path": path.relative_to(root).as_posix()}
                 if name == "sprites":
-                    kind = _sprite_kind(path)
-                    if kind is None:
+                    sprite = _sprite(path)
+                    if sprite is None:
                         continue
-                    item["kind"] = kind
+                    item |= sprite
                 elif path.suffix.lower() not in _SOUND_SUFFIXES:
                     continue
-                item["assetId"] = registered.get((name, item["path"]))
+                item["assetIds"] = registered.get((name, item["path"]), [])
                 found.append(item)
         return found
 
 
-def _sprite_kind(path: Path) -> str | None:
+def _sprite(path: Path) -> dict | None:
+    """種別、名前、説明。複合スプライトでもパーティクルでもなければ None。"""
     if path.suffix.lower() != ".json":
         return None
+    data = _read(path)
+    if not isinstance(data, dict) or data.get("type") not in _SPRITE_TYPES:
+        return None
+    return {"kind": _SPRITE_TYPES[data["type"]], **described(data)}
+
+
+def _read(path: Path):
+    """JSON の中身。読めなければ None。"""
     try:
-        data = json.loads(path.read_bytes())
+        return json.loads(path.read_bytes())
     except (OSError, ValueError, RecursionError):
         return None
-    return _SPRITE_TYPES.get(data.get("type")) if isinstance(data, dict) else None

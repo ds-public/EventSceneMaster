@@ -43,6 +43,13 @@ class ThemeTests(unittest.TestCase):
                 theme.restore_theme(SimpleNamespace(value=lambda key: saved))
                 self.assertEqual([call.args[0] for call in change.call_args_list], expected)
 
+    def test_restore_finishes_before_windows_are_made(self):
+        """変更の通知が残ったまま窓を作ると、前面にない窓のチェックの下地が消える。"""
+        with patch.object(theme, "QApplication") as application:
+            theme.restore_theme(SimpleNamespace(value=lambda key: "dark"))
+        self.assertEqual([name for name, *_ in application.mock_calls if "." not in name],
+                         ["styleHints", "styleHints().setColorScheme", "processEvents"][::2])
+
     def test_icon(self):
         """画像がなくても QIcon は例外を出さないため、読めることを確かめる。"""
         self.assertEqual(theme.application().windowIcon().availableSizes(), [QSize(32, 32)])
