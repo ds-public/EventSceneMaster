@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .venv/
 **/.EventSceneMaster/Backup.*
+**/.EventSceneMaster/Session.sqlite3*
 
 # ツール全体の個人用の設定と、作業用のファイル
 /.system/

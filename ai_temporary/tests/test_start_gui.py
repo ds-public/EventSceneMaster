@@ -139,6 +139,31 @@ class StartGui(unittest.TestCase):
         self.assertTrue((root / "TextConversion/ja.json").is_file())
         self.assertEqual(read_project(root)["name"], "森")
 
+    def test_viewing_does_not_change_the_saved_data(self):
+        """画面で開いて閉じるだけ、作業を始めて終えるだけでは、作品のデータのファイルを書き換えない。"""
+        root = self.root / "EventScene"
+        shutil.copytree(Path(__file__).resolve().parents[2] / "Samples/EventScene", root,
+                        ignore=shutil.ignore_patterns("Session.sqlite3*", "Backup.*"))
+        store = ProjectStore(root)
+        before = store.database.read_bytes()
+        window = EditorWindow(store)
+        window.show()
+        QApplication.processEvents()
+        with self.assertRaises(ValueError):
+            store.register_editor()
+        window.close()
+        self.assertIsNone(self.live(store, "editor"))
+        token = store.start(os.getpid())["session"]
+        self.assertTrue(store.status()["active"])
+        store.end(token)
+        self.assertIsNone(self.live(store, "session"))
+        self.assertEqual(store.database.read_bytes(), before)
+
+    @staticmethod
+    def live(store, table):
+        with contextlib.closing(sqlite3.connect(store.live)) as db:
+            return db.execute(f"SELECT * FROM {table}").fetchone()
+
     def test_sample(self):
         """元の見本を変えないよう、複製で確かめる。"""
         root = self.root / "EventScene"

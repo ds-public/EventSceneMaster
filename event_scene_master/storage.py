@@ -72,6 +72,8 @@ class ProjectStore:
         self.root = root.resolve()
         self.editor = self.root / ".EventSceneMaster"
         self.database = self.editor / "Project.sqlite3"
+        # 使用中の画面と作業セッション。開くだけで作品のデータが書き換わらないように分ける。
+        self.live = self.editor / "Session.sqlite3"
         self.originals = self.editor / "Originals"
         self.events = self.root / "EventScenes"
         self.assets_root = self.events / "EventSceneAssets"
@@ -90,8 +92,12 @@ class ProjectStore:
             raise
         try:
             db.row_factory = sqlite3.Row
-            db.execute("PRAGMA synchronous = FULL")
+            # 作品のデータと同じトランザクションで扱う。
+            db.execute("ATTACH DATABASE ? AS live", (f"{self.live.as_uri()}?mode=rwc",))
+            for name in ("main", "live"):
+                db.execute(f"PRAGMA {name}.synchronous = FULL")
             db.execute("BEGIN IMMEDIATE")
+            self._prepare_live(db)
             yield db
             db.commit()
         except BaseException:
@@ -99,6 +105,21 @@ class ProjectStore:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _prepare_live(db: sqlite3.Connection) -> None:
+        """使用中の情報の表を用意する。以前の版が作品のデータに作った同じ名前の表は使わない。"""
+        db.execute("""CREATE TABLE IF NOT EXISTS live.session (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            token TEXT NOT NULL, owner_pid INTEGER NOT NULL,
+            owner_identity TEXT NOT NULL, draft TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS live.editor (
+            id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL,
+            pid INTEGER NOT NULL, identity TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS live.editor_request (
+            id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL, editor TEXT NOT NULL,
+            owner_pid INTEGER NOT NULL, owner_identity TEXT NOT NULL,
+            requester INTEGER NOT NULL, requester_identity TEXT NOT NULL, state TEXT NOT NULL)""")
 
     def _write_project(self, **changes) -> dict:
         try:
@@ -144,10 +165,6 @@ class ProjectStore:
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 width INTEGER NOT NULL, height INTEGER NOT NULL,
                 revision TEXT, manifest TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS session (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                token TEXT NOT NULL, owner_pid INTEGER NOT NULL,
-                owner_identity TEXT NOT NULL, draft TEXT NOT NULL)""")
             if db.execute("SELECT 1 FROM project").fetchone():
                 raise ProjectError("project_exists", "プロジェクトは既に存在します。")
             assets = self.assets_root
@@ -172,7 +189,7 @@ class ProjectStore:
                 raise ProjectError("project_conflict", "既存の設定を上書きできません。", str(path))
 
     def _project(self, db: sqlite3.Connection) -> sqlite3.Row:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project'").fetchone() is None:
+        if db.execute("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'project'").fetchone() is None:
             raise ProjectError("project_missing", "プロジェクトの初期化が完了していません。")
         row = db.execute("SELECT * FROM project WHERE id = 1").fetchone()
         if row is None:
@@ -180,9 +197,9 @@ class ProjectStore:
         return row
 
     def _session(self, db: sqlite3.Connection) -> sqlite3.Row | None:
-        row = db.execute("SELECT * FROM session WHERE id = 1").fetchone()
+        row = db.execute("SELECT * FROM live.session WHERE id = 1").fetchone()
         if row and process_identity(row["owner_pid"]) != row["owner_identity"]:
-            db.execute("DELETE FROM session WHERE id = 1")
+            db.execute("DELETE FROM live.session WHERE id = 1")
             return None
         return row
 
@@ -250,7 +267,7 @@ class ProjectStore:
                 return self._begin(db, project, owner_pid, identity)
             request = uuid4().hex
             requester = os.getpid()
-            db.execute("INSERT INTO editor_request VALUES (1, ?, ?, ?, ?, ?, ?, 'pending')",
+            db.execute("INSERT INTO live.editor_request VALUES (1, ?, ?, ?, ?, ?, ?, 'pending')",
                        (request, editor["token"], owner_pid, identity, requester,
                         process_identity(requester)))
         return self._await_editor(request)
@@ -260,30 +277,23 @@ class ProjectStore:
         assets = self._committed_assets(db)
         self._sync_assets_manifest(assets)
         draft = {"scenes": self._committed(project), "assets": assets}
-        db.execute("INSERT INTO session VALUES (1, ?, ?, ?, ?)",
+        db.execute("INSERT INTO live.session VALUES (1, ?, ?, ?, ?)",
                    (token, owner_pid, identity, _json(draft)))
         working.mark(self.root)
         return {"session": token, "ownerPid": owner_pid, "revision": project["revision"]}
 
     def _editor(self, db):
-        db.execute("""CREATE TABLE IF NOT EXISTS editor (
-            id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL,
-            pid INTEGER NOT NULL, identity TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS editor_request (
-            id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL, editor TEXT NOT NULL,
-            owner_pid INTEGER NOT NULL, owner_identity TEXT NOT NULL,
-            requester INTEGER NOT NULL, requester_identity TEXT NOT NULL, state TEXT NOT NULL)""")
-        row = db.execute("SELECT * FROM editor WHERE id = 1").fetchone()
+        row = db.execute("SELECT * FROM live.editor WHERE id = 1").fetchone()
         if row and process_identity(row["pid"]) != row["identity"]:
-            db.execute("DELETE FROM editor WHERE id = 1")
+            db.execute("DELETE FROM live.editor WHERE id = 1")
             return None
         return row
 
     def _request(self, db):
-        row = db.execute("SELECT * FROM editor_request WHERE id = 1").fetchone()
+        row = db.execute("SELECT * FROM live.editor_request WHERE id = 1").fetchone()
         if row and (process_identity(row["requester"]) != row["requester_identity"] or
                     process_identity(row["owner_pid"]) != row["owner_identity"]):
-            db.execute("DELETE FROM editor_request WHERE id = 1")
+            db.execute("DELETE FROM live.editor_request WHERE id = 1")
             return None
         return row
 
@@ -300,7 +310,7 @@ class ProjectStore:
                     state = request["state"]
                     if state == "approved" and editor and editor["token"] == request["editor"]:
                         self._authorize(self._session(db), None)
-                        db.execute("DELETE FROM editor_request WHERE id = 1")
+                        db.execute("DELETE FROM live.editor_request WHERE id = 1")
                         return self._begin(db, project, request["owner_pid"], request["owner_identity"])
                     if state == "save_failed":
                         raise ProjectError("editor_save_failed", "GUI の保存に失敗したため作業を開始できません。")
@@ -310,7 +320,7 @@ class ProjectStore:
             raise ProjectError("editor_timeout", "GUI で作業開始が確認されませんでした。")
         finally:
             with self._transaction() as db:
-                db.execute("DELETE FROM editor_request WHERE token = ?", (token,))
+                db.execute("DELETE FROM live.editor_request WHERE token = ?", (token,))
 
     def register_editor(self):
         """GUI を登録する。作業中でも監視を開始できる。"""
@@ -320,7 +330,7 @@ class ProjectStore:
                 raise ProjectError("editor_busy", "このプロジェクトには既に編集画面があります。")
             token = uuid4().hex
             pid = os.getpid()
-            db.execute("INSERT INTO editor VALUES (1, ?, ?, ?)", (token, pid, process_identity(pid)))
+            db.execute("INSERT INTO live.editor VALUES (1, ?, ?, ?)", (token, pid, process_identity(pid)))
             return token
 
     def _require_editor(self, db, token):
@@ -343,7 +353,7 @@ class ProjectStore:
     def close_editor(self, token):
         with self._transaction() as db:
             self._require_editor(db, token)
-            db.execute("DELETE FROM editor WHERE token = ?", (token,))
+            db.execute("DELETE FROM live.editor WHERE token = ?", (token,))
 
     def _editor_scenes(self, project, scenes):
         prior = {item["scriptId"]: item["fileId"] for item in json.loads(project["manifest"])}
@@ -387,7 +397,7 @@ class ProjectStore:
             result = self._save_editor(db, expected_revision, scenes) if decision == "save" else None
             state = {"save": "approved", "discard": "approved", "cancel": "cancelled",
                      "save_failed": "save_failed"}[decision]
-            db.execute("UPDATE editor_request SET state = ? WHERE token = ?", (state, request_id))
+            db.execute("UPDATE live.editor_request SET state = ? WHERE token = ?", (state, request_id))
             return result
 
     def status(self) -> dict:
@@ -437,7 +447,7 @@ class ProjectStore:
             for scene in scenes:
                 scene["references"] = script_references(scene["original"])
             self._authorize(self._session(db), token, required=True)
-            db.execute("UPDATE session SET draft = ? WHERE id = 1", (_json(draft),))
+            db.execute("UPDATE live.session SET draft = ? WHERE id = 1", (_json(draft),))
             return result
 
     def put_scene(self, token: str, original: SceneOriginal, name: str | None = None) -> dict:
@@ -502,7 +512,7 @@ class ProjectStore:
                 draft["assets"], asset_id, producer, source, dependencies,
                 lambda: self._authorize(self._session(db), token, required=True),
             )
-            db.execute("UPDATE session SET draft = ? WHERE id = 1", (_json(draft),))
+            db.execute("UPDATE live.session SET draft = ? WHERE id = 1", (_json(draft),))
             return result
 
     def _import_asset_bundle(self, state, asset_id, producer, source, dependencies, authorize):
@@ -683,7 +693,7 @@ class ProjectStore:
         with self._transaction() as db:
             project = self._project(db)
             self._authorize(self._session(db), token, required=True)
-            db.execute("DELETE FROM session WHERE id = 1")
+            db.execute("DELETE FROM live.session WHERE id = 1")
             working.unmark(self.root)
             return {"revision": project["revision"]}
 
@@ -699,5 +709,5 @@ class ProjectStore:
                 saved = {"scenes": self._committed(project), "assets": self._committed_assets(db)}
                 if self._draft(db, session) != saved:
                     return False
-                db.execute("DELETE FROM session WHERE id = 1")
+                db.execute("DELETE FROM live.session WHERE id = 1")
             return True
