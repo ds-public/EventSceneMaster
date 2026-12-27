@@ -1,0 +1,612 @@
+"""編集画面の操作、保存とバックアップ、別プロセスの CLI への作業の引き継ぎ。"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRect, QSettings, Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox, QSpinBox
+
+from event_scene_master.__main__ import _parse, _run
+from event_scene_master.editor import EditorWindow, _chosen_interval
+from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, RootSettings, ScriptSettings
+from event_scene_master.preview import show_in_work_area
+from event_scene_master.script_table import LABEL, MEMO, CommandPicker
+from event_scene_master.storage import ProjectStore
+from event_scene_master.system_folder import VARIABLE
+from runtime_support import project, row, script, wav
+
+
+class Editor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        area = TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.root = Path(area.name)
+        # 利用者の設定を読み書きしない
+        place = patch.dict(os.environ, {VARIABLE: str(self.root / ".system")})
+        place.start()
+        self.addCleanup(place.stop)
+        self.store = project(self.root, script("opening", row("ShowMessage", "台詞", text="初期版")), script("other", row("WaitAll")))
+        self.editor = EditorWindow(self.store, poll_interval=25)
+        self.editor.show()
+        self.addCleanup(self.close_editor)
+
+    def close_editor(self):
+        self.editor.timer.stop()
+        self.editor.document.mark_saved()
+        self.editor._mask(False)
+        self.editor.close()
+
+    def args(self, *args, token=None):
+        prefix = [sys.executable, "-m", "event_scene_master", "--project", str(self.store.root)]
+        if token is not None:
+            prefix += ["--session", token]
+        return [*prefix, *args]
+
+    def cli(self, *args, token=None, source=None):
+        result = subprocess.run(self.args(*args, token=token), input=source, capture_output=True,
+                                timeout=15, check=True)
+        return json.loads(result.stdout)["result"]
+
+    def wait_until(self, predicate, seconds=10):
+        end = time.monotonic() + seconds
+        while not predicate() and time.monotonic() < end:
+            QTest.qWait(15)
+        self.assertTrue(predicate())
+
+    def edit(self, value):
+        self.text.setPlainText(value)
+        self.assertTrue(self.editor.dirty)
+
+    @property
+    def text(self):
+        return self.editor._form.controls["text"]
+
+    @property
+    def rows(self):
+        return self.editor.rows
+
+    def saved_text(self, snapshot=None):
+        return (snapshot or self.store.inspect())["scripts"][0]["script"]["rows"][0]["parameters"]["text"]
+
+    def add(self, command, **parameters):
+        """一覧から命令を選んで追加し、入力値を決める。"""
+        with patch.object(CommandPicker, "exec", lambda picker: picker.choose(command) or True):
+            self.editor.add_row()
+        if parameters:
+            self.editor._field_changed(parameters, True)
+
+    def begin(self, decision, owner=None, modal=False):
+        with subprocess.Popen(self.args("session-start", "--owner-pid", str(owner.pid if owner else os.getpid())),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                if modal:
+                    clicks = QTimer(interval=20)
+
+                    def choose():
+                        dialog = QApplication.activeModalWidget()
+                        if isinstance(dialog, QMessageBox):
+                            button = next(button for button in dialog.buttons() if button.text() == decision)
+                            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                            clicks.stop()
+
+                    clicks.timeout.connect(choose)
+                    clicks.start()
+                    try:
+                        self.wait_until(lambda: child.poll() is not None)
+                    finally:
+                        clicks.stop()
+                else:
+                    with patch.object(self.editor, "_ask_handoff", return_value=decision) as prompt:
+                        self.wait_until(lambda: child.poll() is not None)
+                        self.assertEqual(prompt.call_count, 1)
+                output, errors = child.communicate(timeout=5)
+                self.assertTrue(output, errors)
+                return json.loads(output)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def test_save_choice_locks_gui_and_reloads_cli_commit(self):
+        self.edit("GUI から保存")
+        response = self.begin("保存する", modal=True)
+        self.assertTrue(response["ok"], response)
+        token = response["result"]["session"]
+        self.wait_until(lambda: self.editor.locked)
+        self.assertTrue(self.editor.mask.isVisible())
+        self.assertFalse(self.editor.table.isEnabled())
+        draft = self.cli("inspect", token=token)
+        self.assertEqual(self.saved_text(draft), "GUI から保存")
+        original = draft["scripts"][0]["script"]
+        original["rows"][0]["parameters"]["text"] = "CLI の確定版"
+        self.cli("script-put", "-", token=token, source=json.dumps(original).encode())
+        self.cli("commit", token=token)
+        self.assertTrue(self.editor.locked)
+        self.cli("session-end", token=token)
+        self.wait_until(lambda: not self.editor.locked)
+        self.assertTrue(self.editor.table.isEnabled())
+        self.assertFalse(self.editor.mask.isVisible())
+        self.assertEqual(self.text.toPlainText(), "CLI の確定版")
+
+    def test_discard_and_abnormal_exit_reload_last_committed_original(self):
+        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        try:
+            self.edit("保存しない")
+            response = self.begin("discard", owner=owner)
+            token = response["result"]["session"]
+            draft = self.cli("inspect", token=token)
+            original = draft["scripts"][0]["script"]
+            self.assertEqual(original["rows"][0]["parameters"]["text"], "初期版")
+            original["rows"][0]["parameters"]["text"] = "異常終了前の確定版"
+            self.cli("script-put", "-", token=token, source=json.dumps(original).encode())
+            self.cli("commit", token=token)
+            original["rows"][0]["parameters"]["text"] = "確定していない下書き"
+            self.cli("script-put", "-", token=token, source=json.dumps(original).encode())
+            self.assertTrue(self.editor.locked)
+        finally:
+            owner.kill()
+            owner.wait(timeout=5)
+        self.wait_until(lambda: not self.editor.locked)
+        self.assertEqual(self.text.toPlainText(), "異常終了前の確定版")
+        self.assertFalse(self.editor.dirty)
+
+    def test_cancel_leaves_pending_field_and_does_not_start_cli(self):
+        self.edit("そのまま保持")
+        response = self.begin("cancel")
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["errors"][0]["code"], "session_cancelled")
+        self.assertFalse(self.store.status()["active"])
+        self.assertFalse(self.editor.locked)
+        self.assertEqual(self.text.toPlainText(), "そのまま保持")
+        self.assertTrue(self.editor.dirty)
+
+    def test_save_failure_keeps_old_revision_and_editor_operable(self):
+        self.edit("保存できない")
+        before = self.store.status()["revision"]
+        with patch.object(ProjectStore, "_write_revision", side_effect=OSError("書き込めない")):
+            response = self.begin("save")
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["errors"][0]["code"], "editor_save_failed")
+        self.assertEqual(self.store.status(), {"active": False, "revision": before})
+        self.assertFalse(self.editor.locked)
+        self.assertTrue(self.editor.dirty)
+        self.assertIn("保存できません", self.editor.status_line.text())
+
+    # --- 行の編集
+
+    def test_typed_fields_limit_the_values(self):
+        self.add("AddSprite", asset="actor", instance="a")
+        self.assertEqual(self.editor.table.chosen(), [1])
+        x = self.editor._form.controls["x"]
+        x.setValue(-20000)
+        self.assertEqual(self.rows[1]["parameters"]["x"], -9999)
+        self.editor._form.controls["flip"].setChecked(True)
+        self.assertIs(self.rows[1]["parameters"]["flip"], True)
+        self.add("Tween")
+        choices = self.editor._form.controls["instance"]
+        self.assertEqual([choices.itemData(index) for index in range(choices.count())], ["", "a"])
+        choices.setCurrentIndex(1)
+        choices.activated.emit(1)
+        self.wait_until(lambda: self.rows[2]["parameters"].get("instance") == "a")
+        # 項目を変えると、終了値の形も変わる
+        kinds = self.editor._form.controls["property"]
+        kinds.setCurrentIndex(kinds.findData("alpha"))
+        kinds.activated.emit(kinds.currentIndex())
+        self.wait_until(lambda: self.rows[2]["parameters"].get("to") == 1)
+        self.editor._form.controls["to"].setValue(5)
+        self.assertEqual(self.rows[2]["parameters"]["to"], 1)
+        self.assertEqual(self.editor._problems, [])
+
+    def test_labels_and_problems(self):
+        self.add("Goto", label="台詞")
+        model = self.editor.table.script
+        self.assertTrue(model.setData(model.index(0, LABEL), "質問"))
+        self.wait_until(lambda: self.editor.problem_line.text() == "問題なし")
+        self.assertEqual(self.rows[1]["parameters"], {"label": "質問"})
+        model.setData(model.index(1, MEMO), "覚え書き")
+        self.assertEqual(self.rows[1]["memo"], "覚え書き")
+        self.editor.table.choose([0])
+        self.editor.remove_rows()
+        self.assertEqual(self.editor.problem_line.text(), "問題 1 件")
+        self.assertIn("質問", self.editor.status_line.text())
+        self.assertIn("質問", self.editor._form.problem.text())
+        self.assertTrue(self.editor.save(), "作りかけでも保存できる")
+        self.editor.open_script("other")
+        self.wait_until(lambda: self.editor.active_id == "other" and self.editor.table.script.rows == self.rows)
+        self.editor.next_problem()
+        self.assertEqual((self.editor.active_id, self.editor.table.chosen()), ("opening", [0]))
+
+    def test_copy_move_undo_redo(self):
+        editor, start = self.editor, self.editor.document.state
+        self.add("WaitAll")
+        self.add("Wait")
+        editor.table.choose([0, 1])
+        editor.copy_rows()
+        editor.paste_rows()
+        self.assertEqual([item["command"] for item in self.rows], ["ShowMessage", "WaitAll", "ShowMessage", "WaitAll", "Wait"])
+        self.assertEqual(editor.table.chosen(), [2, 3])
+        editor.move_rows(1)
+        self.assertEqual(editor.table.chosen(), [3, 4])
+        QApplication.clipboard().setText("関係のない文")
+        editor.paste_rows()
+        self.assertEqual(len(self.rows), 5)
+        editor.activateWindow()
+        editor.table.setFocus()
+        QTest.qWait(30)
+        for _ in range(4):
+            QTest.keyClick(editor.table, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertIs(editor.document.state, start)
+        self.assertFalse(editor.row_buttons[editor.undo].isEnabled())
+        QTest.keyClick(editor.table, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(self.rows), 2)
+        QTest.keyClick(editor.table, Qt.Key.Key_Delete)
+        self.assertEqual(len(self.rows), 1)
+
+    def test_change_command_keeps_common_values(self):
+        self.add("PlayAnimation", instance="a", loop=True)
+        with patch.object(CommandPicker, "exec", lambda picker: picker.choose("RemoveSprite") or True):
+            self.editor.replace_command()
+        self.assertEqual(self.rows[1], {"command": "RemoveSprite", "parameters": {"instance": "a"}})
+
+    def test_click_on_a_value_moves_to_its_field(self):
+        self.add("Wait", duration=2)
+        table = self.editor.table
+        rect = table.visualRect(table.script.index(1, 2))
+        self.editor.activateWindow()
+        point = rect.topLeft()
+        point.setX(point.x() + 20)
+        point.setY(rect.center().y())
+        clicked = []
+        table.parameter_clicked.connect(lambda *place: clicked.append(place))
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        self.assertEqual(clicked, [(1, "duration")])
+
+    def test_picker_search(self):
+        picker = CommandPicker(self.editor.names, self.editor)
+        picker.search.setText("bgm")
+        self.assertEqual([name for name, button in picker.buttons.items() if not button.isHidden()], ["PlayBgm", "StopBgm"])
+        picker._first()
+        self.assertEqual(picker.command, "PlayBgm")
+
+    # --- 再生とデプロイ
+
+    def test_preview_uses_unsaved_changes_and_shows_the_wrong_row(self):
+        self.edit("%名%の未保存")
+        self.add("Return")
+        self.editor.play_button.click()
+        preview = self.editor._preview
+        preview.timer.stop()
+        self.assertIn("名", preview.result_text.text())
+        self.wait_until(lambda: self.editor.table.chosen() == [0])
+        preview._snapshot["shared"]["previewValues"].clear()
+        self.editor._values_changed({"名": "値"})
+        self.assertTrue(self.editor.dirty)
+        self.editor.preview()
+        self.editor._preview.play("opening", automatic=False)
+        self.assertEqual(self.editor._preview.canvas.message, "値の未保存")
+        self.assertEqual(self.saved_text(), "初期版")
+
+    def test_deploy_checkbox_and_output(self):
+        tree = self.editor.script_list
+        items = {item.text(0): item for item in (tree.topLevelItem(0).child(index) for index in range(2))}
+        items["other"].setCheckState(0, Qt.CheckState.Unchecked)
+        output = self.root / "output"
+        output.mkdir()
+        with patch("event_scene_master.editor.FileDialog.getExistingDirectory", return_value=str(output)):
+            self.editor.export()
+        self.assertEqual(self.cli("deploy-validate", "--output", str(output))["scripts"], ["opening"])
+        self.add("Wait", duration=-1)
+        with patch("event_scene_master.editor.FileDialog.getExistingDirectory", return_value=str(output)):
+            self.editor.export()
+        self.assertIn("デプロイできません", self.editor.status_line.text())
+
+    # --- 設定の画面
+
+    def test_script_settings(self):
+        def fill(dialog):
+            dialog.name.setText("opening")
+            dialog.event.setChecked(True)
+            dialog.finish()
+            self.assertIn("同じ ID", dialog.notice.text())
+            dialog.name.setText("新しい場面")
+            dialog.finish()
+            return dialog.result()
+        with patch.object(ScriptSettings, "exec", fill):
+            self.editor.new_script()
+        self.assertEqual((self.editor.active_id, self.editor.document.shared["events"]), ("新しい場面", ["新しい場面"]))
+        self.add("Call", script="opening")
+        self.editor.active_id = "opening"
+        self.editor.refresh()
+
+        def rename(dialog):
+            dialog.name.setText("改名")
+            dialog.finish()
+            return dialog.result()
+        with patch.object(ScriptSettings, "exec", rename):
+            self.editor.script_settings()
+        self.assertEqual(self.editor.document.rows("新しい場面")[0]["parameters"], {"script": "改名"})
+        groups = [self.editor.script_list.topLevelItem(index).text(0) for index in range(3)]
+        self.assertEqual([text[:4] for text in groups], ["イベント", "サブルー", "どこから"])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.editor.remove_script()
+        self.assertIsNone(self.editor.document.entry("改名"))
+
+    def test_assets(self):
+        editor = self.editor
+        wav(self.root / "Sounds/追加.wav")
+        editor.tabs.setCurrentIndex(3)
+
+        def pick(dialog):
+            free = [dialog.list.item(index) for index in range(dialog.list.count()) if dialog.list.item(index).flags()]
+            self.assertEqual(len(free), 1)
+            free[0].setSelected(True)
+            self.assertEqual(dialog.name.text(), "追加")
+            dialog.finish()
+            return dialog.result()
+        with patch.object(AssetPicker, "exec", pick):
+            editor.add_asset()
+        self.assertEqual(editor.document.shared["assets"]["追加"], {"kind": "jingle", "path": "追加.wav"})
+
+        def change(dialog):
+            dialog.name.setText("合図")
+            dialog.kind.setCurrentIndex(dialog.kind.findData("se"))
+            dialog.finish()
+            return dialog.result()
+        with patch.object(AssetSettings, "exec", change):
+            editor.asset_settings()
+        self.assertEqual((editor.tabs.currentIndex(), editor._asset()), (1, "合図"))
+        self.add("PlaySe", asset="合図")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            editor.remove_asset()
+        self.assertIn("使用中", editor.status_line.text())
+        editor.tabs.setCurrentIndex(0)
+        editor.asset_list.setCurrentRow(0)
+        self.assertFalse(editor.picture.pixmap().isNull())
+
+    def test_roots_are_saved_as_relative_paths(self):
+        (self.root / "別の素材").mkdir()
+
+        def fill(dialog):
+            with patch("event_scene_master.editor_dialogs.FileDialog.getExistingDirectory", return_value=str(self.root / "別の素材")):
+                dialog.pick("sprites")
+            dialog.finish()
+            return dialog.result()
+        with patch.object(RootSettings, "exec", fill):
+            self.editor.edit_roots()
+        self.assertEqual(self.editor.document.shared["roots"], {"sprites": "../別の素材", "sounds": "../Sounds"})
+        self.editor.undo()
+        self.assertFalse(self.editor.dirty)
+
+    def test_effects(self):
+        self.add("ScreenEffect", effect="dark")
+        dialog = EffectEditor(self.editor, self.editor.document, {"width": 384, "height": 216})
+        dialog.add()
+        dialog.name.setText("赤い光")
+        dialog.name.textEdited.emit("赤い光")
+        dialog.color.boxes[0].setValue(128)
+        dialog.color.boxes[1].setValue(255)
+        dialog.motion.setCurrentIndex(dialog.motion.findData("edges"))
+        dialog.motion.activated.emit(2)
+        dialog.duration.setValue(2)
+        self.assertEqual(self.editor.document.shared["effects"]["effect1"],
+                         {"name": "赤い光", "memo": "", "color": "#80FF0000", "motion": "edges", "duration": 2})
+        dialog.play("hide")
+        self.assertIsNotNone(dialog.canvas.screen)
+        dialog.list.setCurrentRow(0)
+        dialog.id.setText("effect1")
+        dialog.rename()
+        self.assertIn("同じ ID", dialog.notice.text())
+        dialog.id.setText("black")
+        dialog.rename()
+        self.assertEqual(self.rows[1]["parameters"]["effect"], "black")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            dialog.remove()
+        self.assertIn("使用中", dialog.notice.text())
+        dialog.close()
+
+    def test_names_change_the_view_but_not_the_data(self):
+        def fill(dialog):
+            table = dialog.tables["commands"]
+            keys = [table.item(index, 0).text() for index in range(table.rowCount())]
+            table.item(keys.index("Wait"), 1).setText("Tween")
+            dialog.finish()
+            self.assertIn("重複", dialog.notice.text())
+            table.item(keys.index("Wait"), 1).setText("")
+            table.item(keys.index("ShowMessage"), 1).setText("台詞を出す")
+            dialog.finish()
+            return dialog.result()
+        with patch.object(NameEditor, "exec", fill):
+            self.editor.edit_names()
+        model = self.editor.table.script
+        self.assertEqual(model.data(model.index(0, 1)), "台詞を出す")
+        self.assertEqual(self.rows[0]["command"], "ShowMessage")
+        self.assertFalse(self.editor.dirty)
+        self.assertEqual(self.store.inspect()["textConversion"], "TextConversion/ja.json")
+        self.editor._load()
+        self.assertEqual(model.data(model.index(0, 1)), "台詞を出す")
+
+    # --- 保存とバックアップ
+
+    def press(self, text, shown):
+        """次に出る確認に答え、表示した文を shown に残す。"""
+        clicks = QTimer(self.editor, interval=20)
+
+        def choose():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                shown.append([button.text() for button in dialog.buttons()])
+                clicks.stop()
+                next(button for button in dialog.buttons() if button.text() == text).click()
+
+        clicks.timeout.connect(choose)
+        clicks.start()
+        return clicks
+
+    def test_close_asks_to_save_discard_or_cancel(self):
+        self.edit("閉じる前")
+        self.editor.backup()
+        backup = self.store.editor / "Backup.json"
+        shown = []
+        self.press("キャンセル", shown)
+        self.assertFalse(self.editor.close())
+        self.assertEqual(sorted(shown[0]), sorted(["保存する", "破棄する", "キャンセル"]))
+        self.assertTrue(self.editor.isVisible() and self.editor.dirty and backup.is_file())
+        self.press("破棄する", shown)
+        self.assertTrue(self.editor.close())
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.saved_text(), "初期版")
+        self.editor = EditorWindow(self.store, poll_interval=25)
+        self.editor.show()
+        self.edit("保存して閉じる")
+        self.press("保存する", shown)
+        self.assertTrue(self.editor.close())
+        self.assertEqual(self.saved_text(), "保存して閉じる")
+        self.editor = EditorWindow(self.store, poll_interval=25)
+
+    def crash(self):
+        """異常終了と同じく、保存も確認もせずに画面を失う。"""
+        self.editor.timer.stop()
+        self.editor.keeper.stop()
+        self.store.close_editor(self.editor.editor_id)
+        self.editor.hide()
+        self.editor = EditorWindow(self.store, poll_interval=25)
+
+    def test_backup_is_offered_until_the_project_is_saved(self):
+        backup = self.store.editor / "Backup.json"
+        self.editor.backup()
+        self.assertFalse(backup.exists())
+        self.edit("途中の台詞")
+        self.editor.backup()
+        self.assertTrue(self.editor.dirty)
+        for answer in ("読み込まない", "読み込む"):
+            self.crash()
+            shown = []
+            self.press(answer, shown)
+            self.editor.show()
+            self.wait_until(lambda: shown)
+            self.assertEqual(self.editor.dirty, answer == "読み込む")
+            self.assertTrue(backup.is_file())
+        self.assertEqual(self.rows[0]["parameters"]["text"], "途中の台詞")
+        self.assertEqual(self.saved_text(), "初期版")
+        self.assertTrue(self.editor.save())
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.saved_text(), "途中の台詞")
+
+    def test_backup_interval_menu(self):
+        menu = next(a.menu() for a in self.editor.menu_bar.actions()[0].menu().actions() if a.text() == "バックアップ間隔")
+        actions, keeper, kept = menu.actions(), self.editor.keeper, []
+        self.editor.keep_backup_interval = kept.append
+        self.assertEqual([a.text() for a in actions], ["無し", "5 分", "10 分", "30 分", "60 分"])
+        self.assertEqual([a.text() for a in actions if a.isChecked()], ["10 分"])
+        self.assertTrue(keeper.isActive() and keeper.interval() == 600000)
+        for action, minutes in zip(actions[1:], (5, 10, 30, 60)):
+            action.trigger()
+            self.assertTrue(keeper.isActive() and keeper.interval() == minutes * 60000)
+        actions[0].trigger()
+        self.assertFalse(keeper.isActive())
+        self.assertEqual([a.text() for a in actions if a.isChecked()], ["無し"])
+        self.assertEqual(kept, [5, 10, 30, 60, 0])
+        # 作業中は、メニューも止める。
+        self.editor._mask(True)
+        self.assertFalse(self.editor.menu_bar.isEnabled())
+        self.editor._mask(False)
+        self.assertTrue(self.editor.menu_bar.isEnabled())
+
+    def test_no_backup_and_no_question_without_interval(self):
+        self.editor.set_backup_interval(0)
+        self.edit("控えない")
+        self.editor.backup()
+        self.close_editor()
+        for minutes, count in ((0, 0), (7, 1)):
+            with patch.object(EditorWindow, "_ask_backup", return_value=False) as prompt:
+                self.editor = EditorWindow(self.store, poll_interval=25, backup_interval=minutes)
+                self.editor.show()
+                QTest.qWait(80)
+                self.assertEqual(prompt.call_count, count)
+                self.close_editor()
+        self.assertEqual(self.editor.backup_interval, 10)
+
+    def test_backup_interval_is_remembered(self):
+        path = str(self.root / "settings.ini")
+        self.assertIsNone(_chosen_interval(QSettings(path, QSettings.Format.IniFormat)))
+        for value, expected in ((0, 0), (30, 30), ("abc", None)):
+            settings = QSettings(path, QSettings.Format.IniFormat)
+            settings.setValue("backup", value)
+            settings.sync()
+            self.assertEqual(_chosen_interval(QSettings(path, QSettings.Format.IniFormat)), expected)
+
+    def test_old_or_broken_backup_is_not_offered(self):
+        self.edit("古い控え")
+        self.editor.backup()
+        backup = self.store.editor / "Backup.json"
+        kept = backup.read_bytes()
+        self.assertTrue(self.editor.save())
+        for data in (kept, b"{broken", b'{"formatVersion": 1}'):
+            backup.write_bytes(data)
+            self.crash()
+            with patch.object(self.editor, "_ask_backup") as prompt:
+                self.editor.show()
+                QTest.qWait(100)
+                self.assertEqual(prompt.call_count, 0)
+        self.assertFalse(self.editor.dirty)
+
+    def test_editor_fits_work_area_on_a_monitor_left_of_primary(self):
+        work_area = QRect(-1280, 40, 1280, 720)
+        with patch.object(QApplication, "screenAt") as screen_at:
+            screen_at.return_value.availableGeometry.return_value = work_area
+            self.editor.resize(1600, 900)
+            show_in_work_area(self.editor)
+        self.assertTrue(work_area.contains(self.editor.frameGeometry()), self.editor.frameGeometry())
+
+    def test_launcher_initializes_new_folder_and_preserves_existing_resolution(self):
+        folder = self.root / "新規 プロジェクト"
+        folder.mkdir()
+        args = _parse(["--project", str(folder), "editor", "--initialize"])
+        defaults = []
+
+        def enter_resolution():
+            dialog = QApplication.activeModalWidget()
+            controls = dialog.findChildren(QSpinBox)
+            defaults.extend(control.value() for control in controls)
+            for control, value in zip(controls, (640, 360)):
+                control.setValue(value)
+            dialog.findChild(QComboBox, "textConversion").setCurrentIndex(1)
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+        QTimer.singleShot(0, enter_resolution)
+        with patch.object(QApplication, "exec", return_value=0), \
+                patch("event_scene_master.editor.show_in_work_area") as show:
+            self.assertEqual(_run(args), {"exitCode": 0})
+            self.assertEqual(show.call_args.args[0].names.command("AddSprite"), "スプライト追加")
+            show.call_args.args[0].close()
+            with patch("event_scene_master.editor._new_project_resolution",
+                       side_effect=AssertionError("既存プロジェクトでは確認不要")):
+                self.assertEqual(_run(args), {"exitCode": 0})
+                show.call_args.args[0].close()
+
+        self.assertEqual(defaults, [384, 216])
+        store = ProjectStore(folder)
+        self.assertEqual(store.inspect()["resolution"], {"width": 640, "height": 360})
+        self.assertEqual(store.inspect()["textConversion"], "TextConversion/ja.json")
+
+    def test_launcher_cancel_leaves_new_folder_unmodified(self):
+        folder = self.root / "キャンセル"
+        folder.mkdir()
+        args = _parse(["--project", str(folder), "editor", "--initialize"])
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
+        with patch.object(QApplication, "exec", side_effect=AssertionError("エディタを開きません")):
+            self.assertEqual(_run(args), {"exitCode": 0})
+        self.assertEqual(list(folder.iterdir()), [])

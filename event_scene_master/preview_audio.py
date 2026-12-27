@@ -65,28 +65,29 @@ def _loop_range(path):
     return None
 
 
-def _stereo_gain(pcm, pan, gain):
+def _panned(pcm, pan):
     samples = array("h")
     samples.frombytes(pcm)
     if sys.byteorder != "little":
         samples.byteswap()
-    factors = gain * (1 - max(0, pan)), gain * (1 + min(0, pan))
+    factors = 1 - max(0, pan), 1 + min(0, pan)
     for index, value in enumerate(samples):
-        samples[index] = max(-32768, min(32767, round(value * factors[index % 2])))
+        samples[index] = round(value * factors[index % 2])
     if sys.byteorder != "little":
         samples.byteswap()
     return samples.tobytes()
 
 
 class _Voice(QObject):
-    def __init__(self, parent, data, finished, failed):
+    def __init__(self, parent, path, data, finished, failed):
         super().__init__(parent)
         self.data = data
         self.finished = finished
         self.failed = failed
-        self.path = Path(data["asset"]["path"])
+        self.path = Path(path)
         self.loop = _loop_range(self.path) if data["loop"] else None
         self.output = QAudioOutput(self)
+        self.set_gain(data["gain"])
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.output)
         self.player.setPlaybackRate(data["pitch"])
@@ -99,10 +100,14 @@ class _Voice(QObject):
         self.chunks = BytesIO()
         self.closed = False
 
+    def set_gain(self, gain):
+        """フェードの途中の大きさ（0 から 1）を、指定した音量に掛ける。"""
+        self.output.setVolume(self.data["volume"] * gain)
+
     def play(self):
         if self.data["loop"] and self.loop is None:
             self.player.setLoops(QMediaPlayer.Loops.Infinite)
-        if self.data["pan"] or self.data["volume"] > 1:
+        if self.data["pan"]:
             output_format = QAudioFormat()
             output_format.setChannelCount(2)
             output_format.setSampleRate(44100)
@@ -115,7 +120,6 @@ class _Voice(QObject):
             self.decoder.setSource(QUrl.fromLocalFile(str(self.path)))
             self.decoder.start()
         else:
-            self.output.setVolume(self.data["volume"])
             self.player.setSource(QUrl.fromLocalFile(str(self.path)))
             self.player.play()
 
@@ -128,7 +132,7 @@ class _Voice(QObject):
         if buffer.format() != self.decoder.audioFormat():
             self.failed("ステレオ PCM への変換に失敗しました。")
             return
-        self.chunks.write(_stereo_gain(bytes(buffer.constData()), self.data["pan"], self.data["volume"]))
+        self.chunks.write(_panned(bytes(buffer.constData()), self.data["pan"]))
 
     def _failed(self, message):
         if not self.closed:
@@ -145,7 +149,6 @@ class _Voice(QObject):
         self.buffer = QBuffer(self)
         self.buffer.setData(wav.getvalue())
         self.buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-        self.output.setVolume(1)
         self.player.setSourceDevice(self.buffer, QUrl.fromLocalFile("preview.wav"))
         self.player.play()
 
@@ -180,10 +183,15 @@ class QtAudio(QObject):
         super().__init__(parent)
         self.voices = {}
 
-    def start(self, operation_id, data, finished, failed):
-        voice = _Voice(self, data, finished, failed)
+    def start(self, operation_id, path, data, finished, failed):
+        """data は、loop、volume、gain、pitch（既定 1）、pan（既定 0）を持つ。"""
+        voice = _Voice(self, path, {"pitch": 1, "pan": 0, **data}, finished, failed)
         self.voices[operation_id] = voice
         voice.play()
+
+    def set_gain(self, operation_id, gain):
+        if operation_id in self.voices:
+            self.voices[operation_id].set_gain(gain)
 
     def stop(self, operation_id):
         voice = self.voices.pop(operation_id, None)

@@ -1,0 +1,512 @@
+"""編集画面から開く画面。画面演出、命令の名前、素材のフォルダ、素材の登録と設定、スクリプトの設定。"""
+
+from time import monotonic
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from .assets import ROOTS, AssetError, AssetLibrary, relative_root
+from .preview import PreviewCanvas
+from .qt_dialogs import FileDialog
+from .script import MOTIONS, rgba
+from .text_conversion import Names, check_names, common_names
+
+KIND_LABELS = {"sprite": "スプライト", "particle": "パーティクル", "se": "SE", "bgm": "BGM", "jingle": "Jingle"}
+MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges": "外側から", "left": "左から", "right": "右から",
+                 "top": "上から", "bottom": "下から"}
+ITEM = Qt.ItemDataRole.UserRole
+assert set(MOTION_LABELS) == set(MOTIONS)
+
+
+def confirm(parent, title, text):
+    yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+    return QMessageBox.question(parent, title, text, yes | no, no) == yes
+
+
+class _Dialog(QDialog):
+    """下に理由とボタンを置く画面。apply が文字列を返したら、閉じずに理由を示す。"""
+
+    accept_text = "決定"
+
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.layout_ = QVBoxLayout(self)
+
+    def finish_layout(self):
+        self.notice = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.notice.setStyleSheet("color: #D9534F;")
+        self.layout_.addWidget(self.notice)
+        buttons = QDialogButtonBox()
+        buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(self.finish)
+        buttons.rejected.connect(self.reject)
+        self.layout_.addWidget(buttons)
+
+    def finish(self):
+        try:
+            self.apply()
+        except (ValueError, OSError) as error:
+            self.notice.setText(str(error))
+        else:
+            self.accept()
+
+
+class ScriptSettings(_Dialog):
+    """スクリプトの追加と設定。script_id を省くと追加する。結果は script_id。"""
+
+    def __init__(self, parent, document, script_id=None):
+        super().__init__(parent, "スクリプトの設定" if script_id else "スクリプトの追加")
+        self.document, self.old = document, script_id
+        self.resize(420, 0)
+        form = QFormLayout()
+        self.name = QLineEdit(script_id or "", placeholderText="例: 森への旅立ち")
+        form.addRow("ID", self.name)
+        self.event = QCheckBox("イベントの起点にする（ゲームから直接始める）")
+        self.event.setChecked(script_id in document.shared["events"])
+        form.addRow(self.event)
+        self.layout_.addLayout(form)
+        self.finish_layout()
+
+    def apply(self):
+        name = self.name.text().strip()
+        if self.old is None:
+            self.document.add_script(name)
+            if self.event.isChecked():
+                self.document.set_shared("events", [*self.document.shared["events"], name])
+        elif name != self.old or self.event.isChecked() != (self.old in self.document.shared["events"]):
+            self.document.configure_script(self.old, name, self.event.isChecked())
+        self.script_id = name
+
+
+class RootSettings(_Dialog):
+    """素材のルートフォルダ。"""
+
+    def __init__(self, parent, document, project):
+        super().__init__(parent, "素材のフォルダ")
+        self.document, self.project = document, project
+        self.roots = dict(document.shared["roots"])
+        self.resize(620, 0)
+        self.layout_.addWidget(QLabel("プレビューで使う素材のルートフォルダを決めます。プロジェクトには、相対パスで保存します。", wordWrap=True))
+        form = QFormLayout()
+        self.layout_.addLayout(form)
+        self.boxes = {}
+        for name, label in (("sprites", "スプライトとパーティクル"), ("sounds", "SE、BGM、Jingle")):
+            box = self.boxes[name] = QLineEdit(self.roots[name], readOnly=True, placeholderText="決まっていません")
+            button = QPushButton("選ぶ…")
+            button.clicked.connect(lambda _, name=name: self.pick(name))
+            row = QHBoxLayout()
+            row.addWidget(box, 1)
+            row.addWidget(button)
+            form.addRow(label, row)
+        self.finish_layout()
+
+    def pick(self, name):
+        start = (self.project / self.roots[name]).resolve() if self.roots[name] else self.project.parent
+        folder = FileDialog.getExistingDirectory(self, "素材のルートフォルダを選ぶ", str(start))
+        if not folder:
+            return
+        try:
+            self.roots[name] = relative_root(self.project, self.project.__class__(folder))
+            self.boxes[name].setText(self.roots[name])
+            self.notice.setText("")
+        except AssetError as error:
+            self.notice.setText(str(error))
+
+    def apply(self):
+        self.document.set_shared("roots", self.roots)
+
+
+class AssetPicker(_Dialog):
+    """ルートフォルダにある候補から選んで登録する。複数を選ぶと、ファイルの名前を ID にする。"""
+
+    accept_text = "登録する"
+
+    def __init__(self, parent, document, project, root, kind):
+        super().__init__(parent, f"{KIND_LABELS[kind]}の登録")
+        self.document, self.kind = document, kind
+        self.resize(560, 520)
+        library = AssetLibrary(project, document.shared)
+        found = library.find(root)
+        self.layout_.addWidget(QLabel(f"素材のフォルダ: {library.root(root)}", wordWrap=True))
+        self.search = QLineEdit(placeholderText="名前で絞り込む", clearButtonEnabled=True)
+        self.layout_.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        for item in found:
+            text = item["path"] + ("　［パーティクル］" if item.get("kind") == "particle" else "")
+            row = QListWidgetItem(text + (f"　（登録済み: {item['assetId']}）" if item["assetId"] else ""))
+            row.setData(ITEM, item)
+            if item["assetId"]:
+                row.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list.addItem(row)
+        self.layout_.addWidget(self.list, 1)
+        form = QFormLayout()
+        self.name = QLineEdit()
+        form.addRow("ID", self.name)
+        self.layout_.addLayout(form)
+        self.finish_layout()
+        self.search.textChanged.connect(self.filter)
+        self.list.itemSelectionChanged.connect(self.sync)
+        if not found:
+            self.notice.setText("素材のフォルダに、候補がありません")
+
+    def filter(self, text):
+        for index in range(self.list.count()):
+            row = self.list.item(index)
+            row.setHidden(text.casefold() not in row.text().casefold())
+
+    def picked(self):
+        return [row.data(ITEM) for row in self.list.selectedItems()]
+
+    def unique(self, path, used):
+        stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        name, number = stem, 2
+        while name in used:
+            name, number = f"{stem}{number}", number + 1
+        return name
+
+    def sync(self):
+        picked = self.picked()
+        self.name.setEnabled(len(picked) < 2)
+        self.name.setText(self.unique(picked[0]["path"], self.document.shared["assets"]) if len(picked) == 1 else
+                          "（ファイルの名前を使います）" if picked else "")
+
+    def apply(self):
+        picked = self.picked()
+        if not picked:
+            raise ValueError("登録する素材を選んでください")
+        assets, names = dict(self.document.shared["assets"]), []
+        for item in picked:
+            name = self.name.text().strip() if len(picked) == 1 else self.unique(item["path"], assets)
+            if name in assets:
+                raise ValueError(f"同じ ID の素材があります: {name}")
+            assets[name] = {"kind": item.get("kind", self.kind), "path": item["path"]}
+            names.append(name)
+        self.document.set_shared("assets", assets)
+        self.asset_id = names[0]
+
+
+class AssetSettings(_Dialog):
+    """登録した素材の ID、種別、ファイル。"""
+
+    def __init__(self, parent, document, project, asset_id):
+        super().__init__(parent, "素材の設定")
+        self.document, self.old = document, asset_id
+        self.resize(480, 0)
+        entry = document.shared["assets"][asset_id]
+        root = ROOTS[entry["kind"]]
+        form = QFormLayout()
+        self.layout_.addLayout(form)
+        self.name = QLineEdit(asset_id)
+        form.addRow("ID", self.name)
+        self.kind = QComboBox()
+        for kind in (entry["kind"],) if root == "sprites" else (kind for kind, item in ROOTS.items() if item == root):
+            self.kind.addItem(KIND_LABELS[kind], kind)
+        self.kind.setCurrentIndex(self.kind.findData(entry["kind"]))
+        form.addRow("種別", self.kind)
+        self.path = QComboBox()
+        self.path.addItem(entry["path"], entry["path"])
+        try:
+            for item in AssetLibrary(project, document.shared).find(root):
+                if item["path"] != entry["path"] and item.get("kind", entry["kind"]) == entry["kind"]:
+                    self.path.addItem(item["path"], item["path"])
+        except AssetError:
+            pass  # ルートフォルダがなくても、ID と種別は変えられる
+        form.addRow("ファイル", self.path)
+        self.finish_layout()
+
+    def apply(self):
+        self.asset_id = self.name.text().strip()
+        entry = {"kind": self.kind.currentData(), "path": self.path.currentData()}
+        if self.asset_id != self.old or entry != self.document.shared["assets"][self.old]:
+            self.document.set_asset(self.asset_id, entry, self.old)
+
+
+class _Swatch(QWidget):
+    """半透明が分かるよう、市松模様の上に色を示す。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(48, 48)
+        self.color = QColor("black")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        for y in range(0, 48, 8):
+            for x in range(0, 48, 8):
+                painter.fillRect(x, y, 8, 8, QColor("#FFFFFF" if (x + y) // 8 % 2 else "#B8C4D1"))
+        painter.fillRect(self.rect(), self.color)
+        painter.end()
+
+
+class ColorInput(QWidget):
+    """不透明度と赤、緑、青を選ぶ欄。値は #AARRGGBB。
+
+    Qt の色を選ぶ画面は、作った色をレジストリに保存するため使わない。
+    """
+
+    def __init__(self, changed):
+        super().__init__()
+        self.changed, self._quiet = changed, False
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        side = QVBoxLayout()
+        self.swatch = _Swatch()
+        side.addWidget(self.swatch)
+        self.text = QLabel()
+        side.addWidget(self.text)
+        layout.addLayout(side)
+        form = QFormLayout()
+        layout.addLayout(form, 1)
+        self.boxes = []
+        for label in ("不透明度", "赤", "緑", "青"):
+            slider, box = QSlider(Qt.Orientation.Horizontal), QSpinBox()
+            for control in (slider, box):
+                control.setRange(0, 255)
+            slider.valueChanged.connect(box.setValue)
+            box.valueChanged.connect(slider.setValue)
+            box.valueChanged.connect(self._edited)
+            row = QHBoxLayout()
+            row.addWidget(slider, 1)
+            row.addWidget(box)
+            form.addRow(label, row)
+            self.boxes.append(box)
+
+    def value(self):
+        return "#" + "".join(f"{box.value():02X}" for box in self.boxes)
+
+    def set_value(self, text):
+        red, green, blue, alpha = rgba(text)
+        self._quiet = True
+        for box, item in zip(self.boxes, (alpha, red, green, blue)):
+            box.setValue(item)
+        self._quiet = False
+        self._show()
+
+    def _show(self):
+        self.text.setText(self.value())
+        self.swatch.color = QColor(*rgba(self.value()))
+        self.swatch.update()
+
+    def _edited(self):
+        if not self._quiet:
+            self._show()
+            self.changed()
+
+
+class EffectEditor(QDialog):
+    """画面演出の追加、編集、削除と、その場での再生。変更は、すぐに編集中の内容へ反映する。"""
+
+    def __init__(self, parent, document, resolution):
+        super().__init__(parent)
+        self.setWindowTitle("画面演出")
+        self.resize(960, 560)
+        self.document, self.current, self._quiet = document, None, False
+        layout = QHBoxLayout(self)
+        left = QVBoxLayout()
+        layout.addLayout(left)
+        self.list = QListWidget()
+        self.list.setFixedWidth(210)
+        self.list.currentItemChanged.connect(lambda item, _: self.select(item.data(ITEM) if item else None))
+        left.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        left.addLayout(row)
+        for text, action in (("追加", self.add), ("削除", self.remove)):
+            button = QPushButton(text, autoDefault=False)
+            button.clicked.connect(lambda _, run=action: run())
+            row.addWidget(button)
+        right = QVBoxLayout()
+        layout.addLayout(right, 1)
+        self.form = QWidget()
+        right.addWidget(self.form)
+        form = QFormLayout(self.form)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.id = QLineEdit()
+        self.id.editingFinished.connect(self.rename)
+        form.addRow("ID（スクリプトで使う）", self.id)
+        self.name = QLineEdit()
+        self.name.textEdited.connect(self.edited)
+        form.addRow("名前（画面に表示する）", self.name)
+        self.memo = QLineEdit()
+        self.memo.textEdited.connect(self.edited)
+        form.addRow("メモ", self.memo)
+        self.color = ColorInput(self.edited)
+        form.addRow("塗りつぶす色", self.color)
+        self.motion = QComboBox()
+        for key, label in MOTION_LABELS.items():
+            self.motion.addItem(label, key)
+        self.motion.activated.connect(self.edited)
+        form.addRow("動き", self.motion)
+        self.duration = QDoubleSpinBox(decimals=2, maximum=600, singleStep=0.1, suffix=" 秒")
+        self.duration.valueChanged.connect(self.edited)
+        form.addRow("再生時間", self.duration)
+        self.canvas = PreviewCanvas(resolution["width"], resolution["height"])
+        right.addWidget(self.canvas, 1)
+        self.notice = QLabel(wordWrap=True)
+        self.notice.setStyleSheet("color: #D9534F;")
+        right.addWidget(self.notice)
+        row = QHBoxLayout()
+        right.addLayout(row)
+        self.play_buttons = []
+        for text, direction in (("画面を隠す", "hide"), ("画面を見せる", "show")):
+            button = QPushButton("▶ " + text, autoDefault=False)
+            button.clicked.connect(lambda _, direction=direction: self.play(direction))
+            row.addWidget(button)
+            self.play_buttons.append(button)
+        row.addStretch()
+        close = QPushButton("閉じる", autoDefault=False)
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        self.timer = QTimer(self, interval=16)
+        self.timer.timeout.connect(self.advance)
+        self.fill()
+
+    def fill(self, selected=None):
+        self.list.clear()
+        for effect_id, effect in self.document.shared["effects"].items():
+            row = QListWidgetItem(effect["name"])
+            row.setData(ITEM, effect_id)
+            row.setToolTip(effect_id + (f"\n{effect['memo']}" if effect["memo"] else ""))
+            self.list.addItem(row)
+            if effect_id == selected:
+                self.list.setCurrentItem(row)
+        if self.list.currentItem() is None and self.list.count():
+            self.list.setCurrentRow(0)
+        if not self.list.count():
+            self.select(None)
+
+    def select(self, effect_id):
+        self.current = effect_id
+        self.stop()
+        for widget in (self.form, *self.play_buttons):
+            widget.setEnabled(effect_id is not None)
+        effect = self.document.shared["effects"].get(effect_id)
+        if effect is None:
+            return
+        self._quiet = True
+        self.id.setText(effect_id)
+        self.name.setText(effect["name"])
+        self.memo.setText(effect["memo"])
+        self.color.set_value(effect["color"])
+        self.motion.setCurrentIndex(self.motion.findData(effect["motion"]))
+        self.duration.setValue(effect["duration"])
+        self._quiet = False
+        self.notice.setText("")
+
+    def add(self):
+        effects = self.document.shared["effects"]
+        number = next(item for item in range(1, len(effects) + 2) if f"effect{item}" not in effects)
+        effect_id = f"effect{number}"
+        self.document.set_effect(effect_id, {"name": f"演出{number}", "memo": "", "color": "#FF000000", "motion": "uniform", "duration": 0.5})
+        self.fill(effect_id)
+        self.name.setFocus()
+        self.name.selectAll()
+
+    def remove(self):
+        if self.current is None or not confirm(self, "画面演出の削除", f"「{self.name.text()}」を削除しますか？"):
+            return
+        try:
+            self.document.remove_effect(self.current)
+        except ValueError as error:
+            self.notice.setText(str(error))
+        else:
+            self.fill()
+
+    def rename(self):
+        name = self.id.text().strip()
+        if self.current is None or name == self.current:
+            return
+        try:
+            self.document.set_effect(name, self.document.shared["effects"][self.current], self.current)
+        except ValueError as error:
+            self.notice.setText(str(error))
+            self.id.setText(self.current)
+        else:
+            self.fill(name)
+
+    def edited(self, *_):
+        if self._quiet or self.current is None:
+            return
+        effect = {"name": self.name.text().strip(), "memo": self.memo.text(), "color": self.color.value(),
+                  "motion": self.motion.currentData(), "duration": round(self.duration.value(), 2)}
+        try:
+            self.document.set_effect(self.current, effect, self.current, key=("effect", self.current))
+        except ValueError as error:
+            self.notice.setText(str(error))
+            return
+        self.notice.setText("")
+        self.list.currentItem().setText(effect["name"])
+
+    def play(self, direction):
+        self.canvas.screen = {**self.document.shared["effects"][self.current], "direction": direction, "progress": 0.0}
+        self.started = monotonic()
+        self.timer.start()
+        self.advance()
+
+    def advance(self):
+        screen = self.canvas.screen
+        elapsed = monotonic() - self.started
+        screen["progress"] = min(1.0, elapsed / screen["duration"]) if screen["duration"] else 1.0
+        if screen["progress"] >= 1:
+            self.timer.stop()
+        self.canvas.update()
+
+    def stop(self):
+        self.timer.stop()
+        self.canvas.screen = None
+        self.canvas.update()
+
+    def done(self, result):
+        self.stop()
+        super().done(result)
+
+
+class NameEditor(_Dialog):
+    """命令、入力パラメータ、選択肢の、個別名の表。結果は names。"""
+
+    accept_text = "保存する"
+
+    def __init__(self, parent, names, save):
+        super().__init__(parent, "命令の名前")
+        self.resize(620, 600)
+        self.save = save
+        self.layout_.addWidget(QLabel(
+            "この画面での表示名を決めます。保存するデータと CLI は、いつも共通名を使います。空にすると、共通名で表示します。", wordWrap=True))
+        tabs = QTabWidget()
+        self.layout_.addWidget(tabs, 1)
+        self.tables = {}
+        self.extra = {}
+        for section, label in (("commands", "命令"), ("parameters", "入力パラメータ"), ("options", "選択肢")):
+            common = common_names()[section]
+            # 知らない名前は、別の版のものとして、消さずに残す
+            self.extra[section] = {key: item for key, item in names.data[section].items() if key not in common}
+            table = self.tables[section] = QTableWidget(len(common), 2)
+            table.setHorizontalHeaderLabels(["共通名", "表示名"])
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            table.verticalHeader().hide()
+            for row, key in enumerate(common):
+                fixed = QTableWidgetItem(key)
+                fixed.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                table.setItem(row, 0, fixed)
+                table.setItem(row, 1, QTableWidgetItem(names.data[section].get(key, "")))
+            tabs.addTab(table, label)
+        self.finish_layout()
+
+    def apply(self):
+        data = {}
+        for section, table in self.tables.items():
+            # 入力の途中の欄も反映する
+            table.setCurrentItem(None)
+            found = {table.item(row, 0).text(): table.item(row, 1).text().strip() for row in range(table.rowCount())}
+            data[section] = {**{key: item for key, item in found.items() if item}, **self.extra[section]}
+        shown = Names(data)
+        check_names({"formatVersion": 2, "commands": {key: shown.command(key) for key in common_names()["commands"]}})
+        self.save(shown)
+        self.names = shown

@@ -1,0 +1,113 @@
+"""スクリプトの形式、内容の検証、参照の操作、名称変換。"""
+
+import json
+import unittest
+
+from event_scene_master.commands import COMMANDS, describe
+from event_scene_master.runtime import EventRuntime
+from event_scene_master.script import (
+    Checker, ContractError, check_script, check_shared, new_shared, read_json, rename, rgba, script_role, write_json,
+)
+from event_scene_master.text_conversion import Names, check_names, common_names, default_names
+from runtime_support import goto, row, script, shared
+
+
+class Script(unittest.TestCase):
+    def codes(self, *rows, data=None, others=(), animations=lambda asset: ["Idle"]):
+        target = script("A", *rows)
+        return [(item.code, item.row, item.parameter) for item in
+                Checker([target, *others], data or shared(), animations).script(target)]
+
+    def test_round_trip_keeps_everything(self):
+        source = script("A", {**row("ShowMessage", "ラベル", text="文"), "memo": "メモ"}, row("Future", unknown=[1]))
+        self.assertEqual(check_script(read_json(write_json(source))), source)
+
+    def test_broken_forms_are_refused(self):
+        good = script("A")
+        for wrong in ({**good, "formatVersion": 2}, {**good, "type": "x"}, {**good, "scriptId": " "}, {**good, "rows": {}},
+                      {**good, "extra": 1}, script("A", {"command": "Wait"}), script("A", {**row("Wait"), "note": ""}),
+                      script("A", {**row("Wait"), "memo": 1}), []):
+            with self.subTest(wrong), self.assertRaises(ContractError):
+                check_script(wrong)
+        for text in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 2}}', "NaN", "{", b"\xff"):
+            with self.subTest(text), self.assertRaises(ContractError):
+                read_json(text)
+
+    def test_problems_name_the_row_and_the_parameter(self):
+        self.assertEqual(self.codes(
+            row("AddSprite", asset="actor", instance="a"), row("AddSprite", asset="曲", instance="b"),
+            row("AddSprite", asset="none", instance="c"), row("Tween", instance="a", to=[0, 0], ease="Fast"),
+            row("Tween", instance="a", property="alpha", to=2), row("Tween", instance="a", to=5),
+            row("PlayAnimation", instance="a", animation="Run"), row("RemoveSprite", instance="z"),
+            row("Wait", duration=-1), row("Wait", duration=1.005), row("Wait", duration=True), row("Wait", wrong=1),
+            row("Future"), row("ShowMessage"), row("ShowChoices", choices=[]), goto("x"), row("Jump", script="x"),
+            row("ScreenEffect", effect="x")),
+            [("asset_kind_mismatch", 1, "asset"), ("unknown_asset", 2, "asset"), ("invalid_value", 3, "ease"),
+             ("invalid_value", 4, "to"), ("invalid_value", 5, "to"), ("unknown_animation", 6, "animation"),
+             ("unknown_instance", 7, "instance"), ("invalid_value", 8, "duration"), ("invalid_value", 9, "duration"),
+             ("invalid_value", 10, "duration"), ("unknown_parameter", 11, "wrong"), ("unknown_command", 12, ""),
+             ("required", 13, "text"), ("required", 14, "choices"), ("unknown_label", 15, "label"),
+             ("unknown_script", 16, "script"), ("unknown_effect", 17, "effect")])
+
+    def test_labels(self):
+        found = self.codes(row("Return", "同じ"), row("Return", "同じ"), row("ShowChoices", choices=[
+            {"text": "はい", "label": "同じ"}, {"text": "いいえ", "label": "ない"}]))
+        self.assertEqual([item[:2] for item in found], [("duplicate_label", 0), ("duplicate_label", 1), ("unknown_label", 2)])
+
+    def test_instances_may_come_from_another_script(self):
+        other = script("B", row("AddSprite", asset="actor", instance="a"))
+        self.assertEqual(self.codes(row("PlayAnimation", instance="a", animation="Idle"), others=[other]), [])
+        # 素材のファイルが読めない間は、アニメーションを調べない
+        self.assertEqual(self.codes(row("PlayAnimation", instance="a", animation="Run"), others=[other],
+                                    animations=lambda asset: None), [])
+
+    def test_rename_changes_only_references(self):
+        target = script("A", row("ShowMessage", "x", text="x"), goto("x"),
+                        row("ShowChoices", choices=[{"text": "x", "label": "x"}]))
+        rename(target, "label", "x", "y")
+        self.assertEqual(target["rows"][0]["parameters"], {"text": "x"})
+        self.assertEqual(target["rows"][1]["parameters"], {"label": "y"})
+        self.assertEqual(target["rows"][2]["parameters"]["choices"], [{"text": "x", "label": "y"}])
+
+    def test_roles(self):
+        scripts = [script("A", row("Jump", script="B"), row("Call", script="C")), script("B", row("Jump", script="C")),
+                   script("C"), script("D")]
+        self.assertEqual([script_role(name, scripts, ["A"]) for name in "ABCD"], ["event", "middle", "sub", "unused"])
+
+    def test_shared_values_are_checked(self):
+        check_shared(shared())
+        effect = shared()["effects"]["dark"]
+        for changes in ({"assets": {"a": {"kind": "sprite", "path": "../a.json"}}}, {"assets": {"a": {"kind": "x", "path": "a"}}},
+                        {"assets": {"a": {"kind": "se", "path": "C:/a.wav"}}}, {"effects": {"a": {**effect, "color": "red"}}},
+                        {"effects": {"a": {**effect, "motion": "spin"}}}, {"events": ["a", "a"]}, {"roots": {"sprites": "C:/x", "sounds": ""}},
+                        {"previewValues": {"a%": "1"}}, {"previewValues": {"a": 1}}):
+            with self.subTest(changes), self.assertRaises(ContractError):
+                check_shared({**new_shared(), **changes})
+
+    def test_color_is_argb(self):
+        self.assertEqual(rgba("#80FF0001"), (255, 0, 1, 128))
+        self.assertEqual(rgba("#FF0001"), (255, 0, 1, 255))
+
+    def test_every_command_has_a_definition_a_process_and_a_name(self):
+        json.dumps(describe())
+        names = default_names("ja")
+        for command in COMMANDS.values():
+            self.assertTrue(callable(getattr(EventRuntime, command.id)))
+            for parameter in command.parameters:
+                self.assertTrue(hasattr(Checker, "_" + parameter.type), parameter)
+        common = common_names()
+        self.assertEqual(set(common["commands"]), set(names["commands"]))
+        self.assertEqual(set(common["parameters"]), set(names["parameters"]))
+        self.assertLessEqual(set(names["options"]), set(common["options"]))
+
+    def test_names(self):
+        names = Names({"commands": {"Wait": "待つ"}, "options": {"direction.hide": "隠す"}})
+        self.assertEqual((names.command("Wait"), names.command("Tween"), names.option("direction", "hide"),
+                          names.option("direction", "show")), ("待つ", "Tween", "隠す", "show"))
+        for wrong in ({"commands": {"Wait": "同じ", "Tween": "同じ"}}, {"commands": {"Wait": " "}}):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                check_names({"formatVersion": 2, **wrong})
+
+
+if __name__ == "__main__":
+    unittest.main()

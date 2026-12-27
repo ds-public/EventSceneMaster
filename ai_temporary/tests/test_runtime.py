@@ -1,0 +1,163 @@
+"""命令の実行。並列の決まり、流れ、上限、片付け。"""
+
+import unittest
+
+from runtime_support import goto, row, runner, script, shared
+
+ADD = row("AddSprite", asset="actor", instance="a")
+
+
+def last(events, kind):
+    return next(event for event in reversed(events) if event["type"] == kind)
+
+
+class Runtime(unittest.TestCase):
+    def test_tweens_run_together_and_wait_all_waits(self):
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1),
+                                  row("Tween", instance="a", property="alpha", from_=0, to=1, duration=2),
+                                  row("WaitAll"), row("ShowMessage", text="終")))
+        engine.advance(0)
+        engine.advance(1)
+        self.assertEqual((engine.sprites["a"]["position"], engine.sprites["a"]["alpha"]), ([100, 0], .5))
+        self.assertIsNone(engine.prompt)
+        engine.advance(2)
+        self.assertEqual(engine.prompt["text"], "終")
+
+    def test_same_property_is_replaced_from_the_current_value(self):
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1), row("Wait", duration=.5),
+                                  row("Tween", instance="a", to=[0, 0], duration=1), row("WaitAll")))
+        for now in (0, .5):
+            engine.advance(now)
+        self.assertEqual(len(engine.operations), 1)
+        engine.advance(1)
+        self.assertEqual(engine.sprites["a"]["position"], [25, 0])
+
+    def test_overshooting_ease_stays_in_range(self):
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", property="alpha", from_=0, to=1, duration=1, ease="OutBack"),
+                                  row("WaitAll")))
+        for now in (0, .3, .6, .9):
+            engine.advance(now)
+            self.assertTrue(0 <= engine.sprites["a"]["alpha"] <= 1)
+
+    def test_animations(self):
+        """同じものは置き換え、違うものは重ねる。ループは待たない。"""
+        engine, _ = runner(script("A", ADD, row("PlayAnimation", instance="a", animation="Idle", loop=True),
+                                  row("PlayAnimation", instance="a", animation="Blink"), row("PlayAnimation", instance="a", animation="Blink"),
+                                  row("WaitAll"), row("ShowMessage", text="終")))
+        engine.advance(0)
+        self.assertEqual(sorted(item.data["animation"] for item in engine.operations.values()), ["Blink", "Idle"])
+        self.assertIsNone(engine.prompt)
+        engine.advance(.5)
+        self.assertEqual([item.data["animation"] for item in engine.operations.values()], ["Idle"])
+        self.assertIsNotNone(engine.prompt)
+
+    def test_bgm_is_replaced_at_once_and_sounds_overlap(self):
+        engine, events = runner(script("A", row("PlayBgm", asset="曲", fadeIn=1), row("PlayBgm", asset="曲2"),
+                                       row("PlaySe", asset="音"), row("PlaySe", asset="音"), row("WaitAll"), row("ShowMessage", text="終")))
+        engine.advance(0)
+        self.assertEqual([item.data["asset"] for item in engine.operations.values()], ["曲2", "音", "音"])
+        self.assertIsNotNone(engine.prompt, "音声は待たない")
+        first = next(event["id"] for event in events if event["type"] == "started")
+        self.assertIn(("ended", first), [(event["type"], event.get("id")) for event in events])
+
+    def test_bgm_fades(self):
+        engine, events = runner(script("A", row("PlayBgm", asset="曲", fadeIn=2), row("Wait", duration=1), row("StopBgm", fadeOut=1),
+                                       row("ShowMessage", text="終")))
+        for now in (0, 1):
+            engine.advance(now)
+        self.assertEqual(last(events, "volume")["gain"], .5)
+        engine.advance(1.5)
+        self.assertEqual(last(events, "volume")["gain"], .25)
+        engine.advance(2)
+        self.assertFalse(engine.operations)
+
+    def test_screen_stays_hidden_until_shown(self):
+        engine, _ = runner(script("A", row("ScreenEffect", effect="dark", direction="hide"), row("WaitAll"),
+                                  row("ShowMessage", text="隠れた"), row("ScreenEffect", effect="dark", direction="show"), row("WaitAll"),
+                                  row("ShowMessage", text="見えた")))
+        engine.advance(0)
+        engine.advance(.5)
+        self.assertEqual((engine.screen["progress"], engine.prompt), (.5, None))
+        engine.advance(1)
+        self.assertEqual((engine.screen["progress"], engine.prompt["text"]), (1, "隠れた"))
+        engine.acknowledge()
+        engine.advance(2)
+        self.assertEqual((engine.screen["direction"], engine.screen["progress"]), ("show", 0))
+        engine.advance(3)
+        self.assertEqual((engine.screen, engine.prompt["text"]), (None, "見えた"))
+
+    def test_message_does_not_wait_for_tweens(self):
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1), row("ShowMessage", text="文", speaker="人")))
+        engine.advance(0)
+        self.assertEqual((engine.prompt["speaker"], engine.prompt["text"]), ("人", "文"))
+        engine.advance(.5)
+        self.assertEqual(engine.sprites["a"]["position"], [50, 0])
+
+    def test_choices_go_to_the_label(self):
+        ask = row("ShowChoices", "問", text="？", choices=[{"text": "%名%", "label": "終"}, {"text": "もう一度", "label": "問"}])
+        engine, _ = runner(script("A", ask, row("ShowMessage", text="飛ばす"), row("ShowMessage", "終", text="100%%")), inputs={"名": 7})
+        engine.advance(0)
+        self.assertEqual(engine.prompt["choices"][0]["text"], "7")
+        self.assertFalse(engine.acknowledge() or engine.choose(5))
+        engine.choose(1)
+        engine.advance(1)
+        self.assertEqual(engine.prompt["text"], "？")
+        engine.choose(0)
+        engine.advance(2)
+        self.assertEqual(engine.prompt["text"], "100%")
+
+    def test_call_return_and_jump_keep_the_state(self):
+        engine, _ = runner(script("A", ADD, row("Call", script="B"), row("ShowMessage", text="戻った"), row("Jump", script="C")),
+                           script("B", row("Tween", instance="a", to=[9, 9], duration=0), row("Return"), row("ShowMessage", text="通らない")),
+                           script("C", row("ShowMessage", text="C")))
+        engine.advance(0)
+        self.assertEqual((engine.prompt["text"], engine.sprites["a"]["position"]), ("戻った", [9, 9]))
+        engine.acknowledge()
+        engine.advance(1)
+        self.assertEqual((engine.prompt["text"], list(engine.sprites)), ("C", ["a"]))
+        engine.acknowledge()
+        self.assertEqual(engine.advance(2).status, "completed")
+        self.assertFalse(engine.sprites or engine.operations)
+
+    def test_return_without_a_caller_ends_the_event(self):
+        engine, _ = runner(script("A", ADD, row("Return"), row("ShowMessage", text="通らない")))
+        self.assertEqual(engine.advance(0).status, "completed")
+        self.assertFalse(engine.sprites)
+
+    def test_errors_name_the_row_and_the_calls(self):
+        cases = ([ADD, ADD], "duplicate_instance", 1), ([ADD, row("RemoveSprite", instance="a"), row("RemoveSprite", instance="a")], "unknown_instance", 2), \
+            ([row("ShowMessage", text="%無%")], "unknown_value", 0), ([row("Future")], "unknown_command", 0), \
+            ([row("Wait", duration="a")], "invalid_value", 0)
+        for rows, code, index in cases:
+            with self.subTest(code):
+                engine, _ = runner(script("A", *rows))
+                error = engine.advance(0).error
+                self.assertEqual((error.code, error.script, error.row), (code, "A", index))
+        engine, _ = runner(script("A", row("Call", script="B")), script("B", row("Future")))
+        self.assertEqual(engine.advance(0).error.calls, ("A",))
+
+    def test_limits(self):
+        data = shared()
+        data["settings"]["executionLimits"].update(maxRowsWithoutWait=1000, maxRowsPerFrame=100)
+        endless = script("A", row("Wait", "上", duration=0), goto("上"))
+        engine, _ = runner(endless, data=data)
+        for now in range(20):
+            if engine.advance(now * .01):
+                break
+        self.assertEqual(engine.result.error.code, "execution_limit")
+        # 時間が進む繰り返しは、続けられる
+        engine, _ = runner(script("A", row("Wait", "上", duration=.01), goto("上")), data=data)
+        for now in range(2000):
+            self.assertIsNone(engine.advance(now * .02))
+        engine, _ = runner(script("A", row("Call", script="A")), data=data)
+        self.assertEqual(engine.advance(0).error.code, "call_depth")
+
+    def test_cancel_clears_everything(self):
+        engine, events = runner(script("A", ADD, row("PlayBgm", asset="曲"), row("ShowMessage", text="文")))
+        engine.advance(0)
+        self.assertEqual(engine.cancel().status, "cancelled")
+        self.assertEqual({event["type"] for event in events[-4:]}, {"ended", "sprite_removed", "screen", "prompt"})
+
+
+if __name__ == "__main__":
+    unittest.main()

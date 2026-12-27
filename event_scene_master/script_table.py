@@ -1,0 +1,292 @@
+"""スクリプトの行を並べた表と、命令を選ぶ画面。"""
+
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPalette, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView, QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QStyle,
+    QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
+)
+
+from .commands import CATEGORIES, COMMANDS, value
+from .theme import colors
+
+LABEL, COMMAND, PARAMETERS, MEMO = range(4)
+HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
+PARTS = Qt.ItemDataRole.UserRole
+MISSING = "（未設定）"
+
+
+def summary(row, names, effects):
+    """入力値の要約。[(項目名, 表示名, 値)]。既定値のままの、省いても分かるものは除く。"""
+    command = COMMANDS.get(row["command"])
+    if command is None:
+        return [(name, name, str(item)) for name, item in row["parameters"].items()]
+    parts = []
+    for parameter in command.parameters:
+        item = value(row, parameter)
+        blank = item is None or item == "" or item == []
+        if blank and not parameter.required or not blank and item == parameter.default and not parameter.always_shown:
+            continue
+        parts.append((parameter.name, names.parameter(parameter.name),
+                      MISSING if blank else _text(parameter, item, names, effects)))
+    known = {parameter.name for parameter in command.parameters}
+    return parts + [(name, name, str(item)) for name, item in row["parameters"].items() if name not in known]
+
+
+def _text(parameter, item, names, effects):
+    if parameter.type == "bool":
+        return "する" if item is True else "しない"
+    if parameter.type == "choice":
+        return names.option(parameter.name, item)
+    if parameter.type == "effect":
+        return effects.get(item, {}).get("name", item) if isinstance(item, str) else str(item)
+    if parameter.type == "choices" and isinstance(item, list):
+        return " / ".join(f"{part.get('text', '')} → {part.get('label', '')}" for part in item if isinstance(part, dict))
+    if isinstance(item, list):
+        return ", ".join(map(str, item))
+    return " ".join(str(item).splitlines()) + (f" {parameter.unit}" if parameter.unit else "")
+
+
+class ScriptModel(QAbstractTableModel):
+    """表示だけを受け持つ。変更は label_edited と memo_edited で伝える。"""
+
+    label_edited = Signal(int, str)
+    memo_edited = Signal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows, self.problems, self.names, self.effects = [], {}, None, {}
+
+    def show(self, rows, problems, names, effects):
+        """problems は {行: [問題]}。行の数が同じなら、選択を保ったまま描き直す。"""
+        same = len(rows) == len(self.rows)
+        if not same:
+            self.beginResetModel()
+        self.rows, self.problems, self.names, self.effects = rows, problems, names, effects
+        if not same:
+            self.endResetModel()
+        elif rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(rows) - 1, len(HEADERS) - 1))
+            self.headerDataChanged.emit(Qt.Orientation.Vertical, 0, len(rows) - 1)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole:
+            if orientation == Qt.Orientation.Horizontal:
+                return HEADERS[section]
+            return f"！{section + 1}" if section in self.problems else str(section + 1)
+        if role == Qt.ItemDataRole.TextAlignmentRole and orientation == Qt.Orientation.Horizontal:
+            return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        row, column = self.rows[index.row()], index.column()
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return "\n".join(item.message for item in self.problems.get(index.row(), ())) or None
+        if role == PARTS and column == PARAMETERS:
+            return summary(row, self.names, self.effects)
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
+            return None
+        if column == PARAMETERS:
+            return "　".join(f"{label} {text}" for _, label, text in summary(row, self.names, self.effects))
+        return (row.get("label", ""), self.names.command(row["command"]), "", row.get("memo", ""))[column]
+
+    def flags(self, index):
+        flags = super().flags(index)
+        return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.column() in (LABEL, MEMO) else flags
+
+    def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
+        if role != Qt.ItemDataRole.EditRole or index.column() not in (LABEL, MEMO):
+            return False
+        text = str(value).strip()
+        if text != self.data(index, role):
+            (self.label_edited if index.column() == LABEL else self.memo_edited).emit(index.row(), text)
+        return True
+
+
+class _Delegate(QStyledItemDelegate):
+    """分類の色、問題の背景、終わるまで進まない命令の下の線、入力値の要約を描く。"""
+
+    GAP, SPACE = 5, 16
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(option.fontMetrics.height() + 12)
+        return size
+
+    def _parts(self, option, index):
+        """[(項目名, 表示名, 値, 表示名の位置, 値の位置)]"""
+        left, metrics, found = option.rect.left() + 8, option.fontMetrics, []
+        for name, label, text in index.data(PARTS):
+            first, second = metrics.horizontalAdvance(label), metrics.horizontalAdvance(text)
+            found.append((name, label, text, left, left + first + self.GAP))
+            left += first + self.GAP + second + self.SPACE
+        return found
+
+    def part_at(self, option, index, x):
+        """x の位置にある項目名。"""
+        found = None
+        for name, _, _, left, _ in self._parts(option, index):
+            if x >= left:
+                found = name
+        return found
+
+    def paint(self, painter, option, index):
+        model, tint = index.model(), colors()
+        row = model.rows[index.row()]
+        command = COMMANDS.get(row["command"])
+        option = QStyleOptionViewItem(option)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        option.state &= ~QStyle.StateFlag.State_HasFocus
+        rect = option.rect
+        painter.save()
+        if index.row() in model.problems and not selected:
+            painter.fillRect(rect, QColor(tint["error_back"]))
+        if index.column() == PARAMETERS:
+            if selected:
+                painter.fillRect(rect, option.palette.color(QPalette.ColorRole.Highlight))
+            painter.setClipRect(rect)
+            role = QPalette.ColorRole
+            strong = option.palette.color(role.HighlightedText if selected else role.Text)
+            weak = strong if selected else option.palette.color(role.PlaceholderText)
+            for _, label, text, first, second in self._parts(option, index):
+                painter.setPen(weak)
+                painter.drawText(QRect(first, rect.top(), 10000, rect.height()), Qt.AlignmentFlag.AlignVCenter, label)
+                painter.setPen(QColor(tint["error"]) if text == MISSING and not selected else strong)
+                painter.drawText(QRect(second, rect.top(), 10000, rect.height()), Qt.AlignmentFlag.AlignVCenter, text)
+            painter.setClipping(False)
+        else:
+            if selected:
+                painter.fillRect(rect, option.palette.color(QPalette.ColorRole.Highlight))
+                option.state &= ~QStyle.StateFlag.State_Selected
+                option.palette.setColor(QPalette.ColorRole.Text, option.palette.color(QPalette.ColorRole.HighlightedText))
+            option.state &= ~QStyle.StateFlag.State_MouseOver
+            if index.column() == COMMAND:
+                option.rect = rect.adjusted(6, 0, 0, 0)
+            super().paint(painter, option, index)
+        if index.column() == COMMAND:
+            painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(tint[command.category] if command else tint["error"]))
+        if command is not None and command.finishes:
+            painter.setPen(QPen(QColor(tint["strong"]), 2))
+            painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        painter.restore()
+
+
+class ScriptTable(QTableView):
+    """行を選び、並べ替える表。内容の変更は、受け取った側が行う。"""
+
+    # 入力パラメータの値を押した（行、項目名）
+    parameter_clicked = Signal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.script = ScriptModel(self)
+        self.setModel(self.script)
+        self.setItemDelegate(_Delegate(self))
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+                             | QAbstractItemView.EditTrigger.SelectedClicked)
+        self.setWordWrap(False)
+        header = self.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(PARAMETERS, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((LABEL, 96), (COMMAND, 170), (MEMO, 160)):
+            self.setColumnWidth(column, width)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def chosen(self):
+        """選んでいる行の番号。"""
+        return sorted({index.row() for index in self.selectionModel().selectedRows()})
+
+    def choose(self, rows, current=None):
+        """行を選ぶ。current を省くと、最初の行を入力欄に出す行とする。"""
+        model, selection = self.selectionModel(), QItemSelection()
+        last = self.script.rowCount() - 1
+        rows = [row for row in rows if 0 <= row <= last]
+        for row in rows:
+            selection.select(self.script.index(row, 0), self.script.index(row, len(HEADERS) - 1))
+        flags = QItemSelectionModel.SelectionFlag
+        current = current if current is not None else rows[0] if rows else None
+        index = self.script.index(current, COMMAND) if current is not None else QModelIndex()
+        model.setCurrentIndex(index, flags.NoUpdate)
+        model.select(selection, flags.ClearAndSelect)
+        if rows:
+            self.scrollTo(index)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        index = self.indexAt(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and index.isValid() and index.column() == PARAMETERS \
+                and not event.modifiers() and len(self.chosen()) == 1:
+            option = QStyleOptionViewItem()
+            self.initViewItemOption(option)
+            option.rect = self.visualRect(index)
+            if name := self.itemDelegate().part_at(option, index, event.position().x()):
+                self.parameter_clicked.emit(index.row(), name)
+
+
+class CommandPicker(QDialog):
+    """命令を、分類別の一覧と検索から選ぶ。結果は command。"""
+
+    def __init__(self, names, parent=None, title="命令を追加"):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(640, 0)
+        self.command = None
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit(placeholderText="名前で探す（Enter で最初の候補を選ぶ）", clearButtonEnabled=True)
+        layout.addWidget(self.search)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        self.note = QLabel(wordWrap=True)
+        self.note.setMinimumHeight(self.note.fontMetrics().height() * 2)
+        self.note.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.note)
+        self.buttons, tint = {}, colors()
+        for line, (category, label) in enumerate(CATEGORIES.items()):
+            grid.addWidget(QLabel(f'<span style="color:{tint[category]}">■</span>&nbsp;{label}&nbsp;&nbsp;'), line, 0)
+            box = QWidget()
+            row = QHBoxLayout(box)
+            row.setContentsMargins(0, 2, 0, 2)
+            for command in COMMANDS.values():
+                if command.category == category:
+                    button = QPushButton(names.command(command.id), autoDefault=False, toolTip=command.description)
+                    button.setProperty("words", f"{command.id} {names.command(command.id)}".casefold())
+                    button.clicked.connect(lambda _, name=command.id: self.choose(name))
+                    button.installEventFilter(self)
+                    row.addWidget(button)
+                    self.buttons[command.id] = button
+            row.addStretch()
+            grid.addWidget(box, line, 1)
+        self.search.textChanged.connect(self._filter)
+        self.search.returnPressed.connect(self._first)
+        self.search.setFocus()
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.FocusIn):
+            self.note.setText(watched.toolTip())
+        return super().eventFilter(watched, event)
+
+    def _filter(self, text):
+        for button in self.buttons.values():
+            button.setVisible(text.strip().casefold() in button.property("words"))
+
+    def _first(self):
+        for name, button in self.buttons.items():
+            if not button.isHidden():
+                self.choose(name)
+                return
+
+    def choose(self, name):
+        self.command = name
+        self.accept()

@@ -1,6 +1,6 @@
-"""プロジェクトの管理ファイル。名前、説明、名称変換の表への参照、最後に保存した日時を、プロジェクトフォルダの直下に置く。
+"""プロジェクトの管理ファイル。名前、説明、名称変換の表、素材のルート、イベントの起点を、フォルダの直下に置く。
 
-なくてもプロジェクトは使える。以前の版で作ったプロジェクトでは、次に保存したときに作る。
+なくてもプロジェクトは使える。次に保存したときに作る。
 手順の参考: SpriteMaster sprite_master/adapters/workspace.py
 """
 
@@ -15,7 +15,8 @@ from .assets import relative_name
 SUFFIX = ".esm.json"
 HEAD = {"type": "EventSceneProject", "formatVersion": 1}
 NAME_LENGTH, MEMO_LENGTH = 100, 1000
-KEYS = "name", "memo", "textConversion", "savedAt"
+KEYS = "name", "memo", "textConversion", "roots", "events", "savedAt"
+_TEXTS = "name", "memo", "textConversion", "savedAt"
 
 
 def project_file(root: Path) -> Path:
@@ -46,7 +47,10 @@ def check(value) -> dict:
     if not isinstance(value, dict) or any(value.get(key) != item for key, item in HEAD.items()):
         raise ValueError("プロジェクトの管理ファイルではないか、対応していない版です。")
     values = {key: item for key, item in value.items() if key not in HEAD}
-    if not values.keys() <= set(KEYS) or not all(isinstance(item, str) for item in values.values()):
+    roots, events = values.get("roots", {}), values.get("events", [])
+    if (not values.keys() <= set(KEYS) or not all(isinstance(values.get(key, ""), str) for key in _TEXTS)
+            or not isinstance(roots, dict) or not roots.keys() <= {"sprites", "sounds"}
+            or not isinstance(events, list) or not all(isinstance(item, str) for item in (*roots.values(), *events))):
         raise ValueError("プロジェクトの管理ファイルの項目が正しくありません。")
     if len(values.get("name", "")) > NAME_LENGTH or len(values.get("memo", "")) > MEMO_LENGTH:
         raise ValueError(f"プロジェクト名は {NAME_LENGTH} 文字、説明は {MEMO_LENGTH} 文字以内にしてください。")

@@ -2,14 +2,15 @@
 
 from bisect import bisect_right
 import json
-from math import cos, pi, sqrt
 from pathlib import Path
 
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import QImage, QPainter, QTransform
+from PySide6.QtGui import QBitmap, QImage, QPainter, QRegion, QTransform
 
 from .assets import local_file
-from .timeline import PlaybackError
+from .easing import ease
+from .runtime import PlaybackError
+from .script import rgba
 
 
 _CONTINUOUS = {"position", "rotation", "scale", "color", "size"}
@@ -17,56 +18,6 @@ _TRANSFORMS = {"position": {"x": 0, "y": 0}, "anchor": {"x": 0.5, "y": 0.5},
                "pivot": {"x": 0.5, "y": 0.5}, "size": {"width": 0, "height": 0},
                "scale": 1, "rotation": 0, "visible": True, "priority": 0,
                "flipX": False, "flipY": False, "color": "#FFFFFFFF"}
-
-
-def _curve(name, x):
-    if x in (0, 1):
-        return x
-    if name in ("Quad", "Cubic", "Quart", "Quint"):
-        return x ** (("Quad", "Cubic", "Quart", "Quint").index(name) + 2)
-    if name == "Sine":
-        return 1 - cos(pi * x / 2)
-    if name == "Expo":
-        return 2 ** (10 * x - 10)
-    if name == "Circ":
-        return 1 - sqrt(max(0, 1 - x * x))
-    if name == "Back":
-        return 2.70158 * x ** 3 - 1.70158 * x * x
-    if name == "Elastic":
-        return 2 ** (10 * x - 10) * cos(20 * pi * (1 - x) / 3)
-    if name == "Bounce":
-        opposite = 1 - x
-        for cutoff, center, height in ((4 / 11, 0, 0), (8 / 11, 6 / 11, .75),
-                                       (10 / 11, 9 / 11, .9375), (1, 21 / 22, .984375)):
-            if opposite < cutoff:
-                return 1 - (121 / 16 * (opposite - center) ** 2 + height)
-    raise PlaybackError("invalid_animation", f"未対応の補間です: {name}")
-
-
-def ease(name, progress):
-    if progress <= 0 or progress >= 1:
-        return float(progress >= 1)
-    if name == "Linear":
-        return progress
-    if name == "Step":
-        return 0.0
-    if name.startswith("InOut"):
-        if progress < .5:
-            return _curve(name[5:], progress * 2) / 2
-        return 1 - _curve(name[5:], (1 - progress) * 2) / 2
-    if name.startswith("Out"):
-        return 1 - _curve(name[3:], 1 - progress)
-    return _curve(name[2:], progress)
-
-
-def _argb(value):
-    raw = bytes.fromhex(value[1:])
-    return (*raw[1:], raw[0]) if len(raw) == 4 else (*raw, 255)
-
-
-def rgba(value):
-    raw = bytes.fromhex(value[1:])
-    return tuple(raw if len(raw) == 4 else (*raw, 255))
 
 
 def _key_value(prop, key):
@@ -96,7 +47,7 @@ def _sample(prop, keys, initial, frame):
             delta -= 360 if delta > 0 else -360
         return start + delta * factor
     if prop == "color":
-        channels = [round(max(0, min(255, a + (b - a) * factor))) for a, b in zip(_argb(start), _argb(end))]
+        channels = [round(max(0, min(255, a + (b - a) * factor))) for a, b in zip(rgba(start), rgba(end))]
         return f"#{channels[3]:02X}{channels[0]:02X}{channels[1]:02X}{channels[2]:02X}"
     if isinstance(start, dict):
         values = {axis: value + (end[axis] - value) * factor for axis, value in start.items()}
@@ -105,27 +56,29 @@ def _sample(prop, keys, initial, frame):
 
 
 class CompositeSprite:
-    """作業プロジェクトの複合スプライトとアニメーションを保持する。"""
+    """複合スプライトの定義、画像、アニメーションを読み、描く。"""
 
-    def __init__(self, asset):
-        path = Path(asset["path"])
+    def __init__(self, path):
+        path = Path(path)
         self.definition = json.loads(path.read_bytes())
+        if self.definition.get("type") != "CompositeSprite" or self.definition.get("formatVersion") != 2:
+            raise PlaybackError("unsupported_asset", f"複合スプライト（形式版 2）ではありません: {path}")
         self.elements = self.definition["elements"]
         self.images = {}
         self.animations = {}
         self._tints = {}
-        for name in asset.get("dependencies", []):
-            dependency = Path(name)
-            parent = dependency.relative_to(path.parent).parent.as_posix()
-            if parent == "Elements" and dependency.suffix.lower() == ".png":
-                self.images[dependency.stem] = self._image(dependency)
-            elif parent == "Animations" and dependency.suffix.lower() == ".json":
-                data = json.loads(dependency.read_bytes())
-                tracks = {track["elementId"]: track for track in data["tracks"]}
-                extent = max([0, *(key["frame"] for key in data.get("events", [])),
-                              *(key["frame"] for track in tracks.values() for field, keys in track.items()
-                                if field != "elementId" for key in keys)])
-                self.animations[dependency.stem] = (data.get("durationFrames", extent), tracks)
+        images = {item["image"] for item in self.elements if item.get("image")}
+        for source in sorted((path.parent / "Animations").glob("*.json")):
+            data = json.loads(source.read_bytes())
+            tracks = {track["elementId"]: track for track in data["tracks"]}
+            extent = max([0, *(key["frame"] for key in data.get("events", [])),
+                          *(key["frame"] for track in tracks.values() for field, keys in track.items()
+                            if field != "elementId" for key in keys)])
+            self.animations[source.stem] = (data.get("durationFrames", extent), tracks)
+            images |= {key["value"] for track in tracks.values() for key in track.get("image", []) if key["value"]}
+        if "atlas_image" not in self.definition:
+            for name in images:
+                self.images[name] = self._image(local_file(path.parent, f"Elements/{name}.png"))
         if "atlas_image" in self.definition:
             atlas = self._image(local_file(path.parent, self.definition["atlas_image"] + ".png"))
             rects = json.loads(local_file(path.parent, self.definition["atlas_rects"] + ".json").read_bytes())
@@ -141,14 +94,14 @@ class CompositeSprite:
 
     def duration(self, name):
         if name not in self.animations:
-            raise PlaybackError("unknown_animation", f"アニメーションがありません: {name}")
+            raise PlaybackError("unknown_animation", f"アニメーション「{name}」がありません")
         return self.animations[name][0] / 60
 
-    def _tinted(self, name, tint, blend, factor):
+    def _tinted(self, name, tint):
         image = self.images[name]
-        if tint == (255, 255, 255, 255) and not factor:
+        if tint == (255, 255, 255, 255):
             return image
-        key = name, tint, blend, factor
+        key = name, tint
         if key not in self._tints:
             if len(self._tints) >= 32:
                 self._tints.clear()
@@ -156,11 +109,7 @@ class CompositeSprite:
             pixels = result.bits()
             # RGBA8888 は各行が 4 バイト境界にそろう。
             for channel in range(4):
-                if channel == 3:
-                    lut = bytes(round(value * tint[channel] / 255) for value in range(256))
-                else:
-                    lut = bytes(round(value * tint[channel] / 255 * (1 - factor) + blend[channel] * factor)
-                                for value in range(256))
+                lut = bytes(round(value * tint[channel] / 255) for value in range(256))
                 pixels[channel::4] = bytes(pixels[channel::4]).translate(lut)
             self._tints[key] = result
         return self._tints[key]
@@ -181,27 +130,18 @@ class CompositeSprite:
             result.append(pose)
         return result
 
-    def paint(self, painter, pose, animations=(), background_size=None):
+    def paint(self, painter, pose, animations=()):
+        """position（既定は原点）に描く。animations は (名前, フレーム) を、弱い順に並べる。"""
         elements = self._elements_at(animations)
         roots = [item for item in elements if item.get("parentId") is None]
         if not roots:
             return
         primary = roots[0]
-        default_x = default_y = 0
         scale = pose.get("scale", 1)
-        if background_size is not None:
-            width, height = background_size
-            default_x, default_y = width / 2, height / 2
-            size = primary["size"]
-            if size["width"] and size["height"]:
-                pivot = primary["pivot"]
-                scale *= max(width / size["width"], height / size["height"])
-                default_x += (pivot["x"] - .5) * size["width"] * scale
-                default_y += (pivot["y"] - .5) * size["height"] * scale
         outer = QTransform()
-        outer.translate(pose.get("x", default_x), pose.get("y", default_y))
+        outer.translate(*pose.get("position", (0, 0)))
         outer.rotate(pose.get("rotation", 0))
-        outer.scale(scale, scale)
+        outer.scale(-scale if pose.get("flip") else scale, scale)
         # 基本姿勢の基準ルートを原点に合わせ、アニメーションのルート移動は維持する。
         base = next(item for item in self.elements if item["id"] == primary["id"])
         origin = base.get("position", _TRANSFORMS["position"])
@@ -212,10 +152,7 @@ class CompositeSprite:
         for branch in children.values():
             branch.sort(key=lambda item: item["priority"])
 
-        instance_tint = rgba(pose.get("color", "#FFFFFFFF"))
-        blend = rgba(pose.get("blendColor", "#000000FF"))
         opacity = pose.get("alpha", 1)
-        factor = pose.get("blendFactor", 0)
         additive = self.definition.get("blendMode") == "Additive"
         group = self.definition.get("useGroupOpacity", False) and opacity != 1
         layer = None
@@ -254,12 +191,11 @@ class CompositeSprite:
                 elif item.get("image") is not None:
                     width, height = item["size"]["width"], item["size"]["height"]
                     pivot = item["pivot"]
-                    tint = tuple(round(a * b / 255) for a, b in zip(_argb(item["color"]), instance_tint))
                     destination.save()
                     destination.setWorldTransform(transform, True)
                     destination.scale(1, -1)
                     destination.drawImage(QRectF(-width * pivot["x"], -height * (1 - pivot["y"]), width, height),
-                                          self._tinted(item["image"], tint, blend, factor))
+                                          self._tinted(item["image"], rgba(item["color"])))
                     destination.restore()
         finally:
             destination.restore()
@@ -273,3 +209,21 @@ class CompositeSprite:
                 painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             painter.drawImage(0, 0, layer)
             painter.restore()
+
+    def thumbnail(self, side):
+        """何もない部分を除き、side に収めた画像。"""
+        image = QImage(1024, 1024, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0)
+        painter = QPainter(image)
+        painter.translate(512, 512)
+        painter.scale(1, -1)
+        self.paint(painter, {})
+        painter.end()
+        area = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
+        if area.isEmpty():
+            return image.copy(0, 0, 1, 1)
+        found = image.copy(area)
+        scale = min(side / area.width(), side / area.height())
+        # 小さなドット絵は、整数倍に拡大する
+        scale = int(scale) if scale >= 1 else scale
+        return found.scaled(max(1, round(area.width() * scale)), max(1, round(area.height() * scale)))

@@ -21,3 +21,6 @@ dist/
 /ai_temporary/*
 !/ai_temporary/tests/
 !/ai_temporary/requirements-dev.txt
+
+# SpriteMaster で見本の素材を開いたときの、個人用の設定と排他用のファイル
+.SpriteMaster/

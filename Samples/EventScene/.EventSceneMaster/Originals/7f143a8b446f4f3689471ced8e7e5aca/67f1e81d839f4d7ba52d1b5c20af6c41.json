@@ -1,0 +1,113 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "確認: 音声",
+	"rows": [
+		{
+			"command": "PlayBgm",
+			"parameters": {
+				"asset": "野原",
+				"fadeIn": 1
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "BGM「野原」をフェードインで再生"
+			}
+		},
+		{
+			"command": "PlayBgm",
+			"parameters": {
+				"asset": "酒場",
+				"volume": 0.7
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "BGM「酒場」に置き換え。前の曲はすぐ止まる"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "拾う",
+				"pan": -1
+			}
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 0.5
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "拾う",
+				"pan": 1
+			}
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 0.5
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "拾う",
+				"pitch": 1.5
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "SE を左、右、高い音で再生"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "宝箱"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "爆発"
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "SE は重なる"
+			}
+		},
+		{
+			"command": "StopBgm",
+			"parameters": {
+				"fadeOut": 2
+			}
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 2
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "BGM をフェードアウトで停止"
+			}
+		}
+	]
+}

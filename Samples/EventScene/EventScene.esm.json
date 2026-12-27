@@ -2,6 +2,18 @@
 	"type": "EventSceneProject",
 	"formatVersion": 1,
 	"name": "見本",
+	"memo": "命令の動きを確かめるためのイベントです。素材は Samples の SpriteAssets と SoundAssets にあります。",
 	"textConversion": "TextConversion/ja.json",
-	"savedAt": "2026-12-25T06:53:52Z"
+	"roots": {
+		"sprites": "../SpriteAssets",
+		"sounds": "../SoundAssets"
+	},
+	"events": [
+		"森への旅立ち",
+		"確認: 画面演出",
+		"確認: Tween",
+		"確認: 音声",
+		"確認: 外部の値"
+	],
+	"savedAt": "2026-12-27T06:20:25Z"
 }

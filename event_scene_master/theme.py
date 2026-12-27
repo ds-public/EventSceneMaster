@@ -30,3 +30,12 @@ def keep_accent():
     for role in (roles.Accent, roles.Highlight, roles.HighlightedText):
         palette.setColor(groups.Inactive, role, palette.color(groups.Active, role))
     QApplication.setPalette(palette)
+
+
+def colors():
+    """今の配色に合わせた、分類と問題の色。"""
+    dark = QApplication.palette().color(QPalette.ColorRole.Base).lightness() < 128
+    names = ("flow", "sprite", "sound", "screen", "talk", "error", "error_back", "line", "strong")
+    values = (("#a4a6b0", "#5fc48a", "#e5a746", "#c08ff0", "#6db1f7", "#ff8f86", "#4a2826", "#424349", "#a2a2ab") if dark else
+              ("#6d6f78", "#23804b", "#9a5b00", "#7a3fb0", "#0b63c4", "#b3261e", "#fdeceb", "#d0d0d4", "#67676f"))
+    return dict(zip(names, values))

@@ -18,12 +18,12 @@ from PySide6.QtWidgets import QApplication, QDialog
 from event_scene_master import start
 from event_scene_master.__main__ import _parse, _run
 from event_scene_master.editor import EditorWindow, run_editor
-from event_scene_master.original import CommandRow, SceneOriginal
 from event_scene_master.preferences import preferences
 from event_scene_master.project_file import check, project_file, read_project, saved_at
 from event_scene_master.storage import ProjectError, ProjectStore
 from event_scene_master.system_folder import VARIABLE
-from event_scene_master.text_conversion import load_text_conversion
+from event_scene_master.text_conversion import default_names, load_names
+from runtime_support import row, script
 
 
 class StartGui(unittest.TestCase):
@@ -78,7 +78,7 @@ class StartGui(unittest.TestCase):
 
         def commit(name):
             token = store.start(os.getpid())["session"]
-            store.put_scene(token, SceneOriginal(name, [CommandRow("WaitAll")]), name)
+            store.put_script(token, script(name, row("WaitAll")))
             try:
                 store.commit(token)
             finally:
@@ -91,7 +91,7 @@ class StartGui(unittest.TestCase):
         snapshot = store.inspect()
         file.write_text(json.dumps({"type": "EventSceneProject", "formatVersion": 1, "name": "名前",
                                     "savedAt": "2026-01-02T03:04:05Z"}), encoding="utf-8")
-        store.save_editor(editor, snapshot["revision"], snapshot["scenes"])
+        store.save_editor(editor, snapshot["revision"], snapshot["scripts"], snapshot["shared"])
         self.assertGreaterEqual(saved_at(root, file), before)
         self.assertEqual(read_project(root)["name"], "名前")
         store.close_editor(editor)
@@ -99,8 +99,11 @@ class StartGui(unittest.TestCase):
         file.write_text("{", encoding="utf-8")
         with self.assertRaises(ProjectError):
             commit("two")
-        self.assertEqual([scene["scriptId"] for scene in store.inspect()["scenes"]], ["one"])
+        with self.assertRaises(ProjectError):
+            store.inspect()
         self.assertEqual(file.read_text(encoding="utf-8"), "{")
+        file.unlink()
+        self.assertEqual([entry["scriptId"] for entry in store.inspect()["scripts"]], ["one"])
 
     def test_project_root_accepts_the_file(self):
         root = self.make("Game", "森")
@@ -114,30 +117,15 @@ class StartGui(unittest.TestCase):
         root.mkdir()
         self.cli(root, "init", "--width", "384", "--height", "216", "--text-conversion", "ja")
         table = root / "TextConversion/ja.json"
-        table.write_text(json.dumps({"commands": {"Wait": "待つ"}, "arguments": {}}), encoding="utf-8")
+        table.write_text(json.dumps({"formatVersion": 2, "commands": {"Wait": "待つ"}}), encoding="utf-8")
         reference = ProjectStore(root).inspect()["textConversion"]
-        self.assertEqual(load_text_conversion(root, reference), ({"Wait": "待つ"}, {}))
+        self.assertEqual(load_names(root, reference).command("Wait"), "待つ")
         ProjectStore(root).describe(name="川")
         self.assertEqual(read_project(root)["textConversion"], "TextConversion/ja.json")
         self.assertIn("待つ", table.read_text(encoding="utf-8").encode().decode("unicode_escape"))
         for wrong in ("../ja.json", "C:/ja.json"):
             with self.subTest(wrong), self.assertRaises(ValueError):
                 check({"type": "EventSceneProject", "formatVersion": 1, "textConversion": wrong})
-
-    def test_former_text_conversion_is_moved_when_saved(self):
-        """以前の版は、選択をデータベースに保存し、表をツールのフォルダに置いていた。"""
-        root = self.make("Game")
-        store = ProjectStore(root)
-        with contextlib.closing(sqlite3.connect(store.database)) as db, db:
-            db.execute("ALTER TABLE project ADD COLUMN text_conversion TEXT NOT NULL DEFAULT 'none'")
-            db.execute("UPDATE project SET text_conversion = 'ja'")
-        self.assertEqual(store.inspect()["textConversion"], "ja")
-        self.assertEqual(load_text_conversion(root, "ja")[0]["Wait"], "時間待機")
-        self.assertFalse((root / "TextConversion").exists())
-        store.describe(name="森")
-        self.assertEqual(store.inspect()["textConversion"], "TextConversion/ja.json")
-        self.assertTrue((root / "TextConversion/ja.json").is_file())
-        self.assertEqual(read_project(root)["name"], "森")
 
     def test_viewing_does_not_change_the_saved_data(self):
         """画面で開いて閉じるだけ、作業を始めて終えるだけでは、作品のデータのファイルを書き換えない。"""
@@ -167,11 +155,11 @@ class StartGui(unittest.TestCase):
     def test_sample(self):
         """元の見本を変えないよう、複製で確かめる。"""
         root = self.root / "EventScene"
-        shutil.copytree(Path(__file__).resolve().parents[2] / "Samples/EventScene", root)
+        shutil.copytree(Path(__file__).resolve().parents[2] / "Samples", self.root, dirs_exist_ok=True)
         found = self.cli(root / "EventScene.esm.json", "inspect")
         self.assertEqual(found["textConversion"], "TextConversion/ja.json")
-        self.assertEqual(load_text_conversion(root, found["textConversion"]), load_text_conversion(root, "ja"))
-        self.assertTrue(self.cli(root, "validate"))
+        self.assertEqual(load_names(root, found["textConversion"]).data["commands"], default_names("ja")["commands"])
+        self.assertEqual(self.cli(root, "validate"), {"warnings": []})
 
     def test_commands(self):
         root = self.root / "Game"
@@ -281,7 +269,7 @@ class StartGui(unittest.TestCase):
         answers[:] = [str(one), str(two)]
         action[:] = [lambda window: window.open_project(), lambda window: window.close()]
         run_editor()
-        self.assertEqual([window.windowTitle() for window in opened], ["一 — EventSceneMaster", "二 — EventSceneMaster"])
+        self.assertEqual([window.windowTitle().replace("[*]", "") for window in opened], ["一 — EventSceneMaster", "二 — EventSceneMaster"])
         self.assertEqual(start.recent()[0], str(two))
         # 自動で開く。開けなければ、理由を添えて選び直す
         preferences().setValue(start.AUTO, True)
@@ -300,7 +288,7 @@ class StartGui(unittest.TestCase):
     def test_open_project_keeps_unsaved_changes(self):
         one, two = self.make("one", "一"), self.make("two", "二")
         editor = EditorWindow(ProjectStore(one), poll_interval=10000)
-        editor.dirty = True
+        editor.document.add_script("A")
 
         def rename(dialog):
             self.assertIn("開いています", dialog.rows.item(1).data(start.PARTS)[0])
@@ -312,8 +300,8 @@ class StartGui(unittest.TestCase):
         with patch.object(editor, "_ask_close", return_value="cancel"):
             editor.open_project()
         self.assertIsNone(editor.next_root)
-        self.assertEqual(editor.windowTitle(), "改名 — EventSceneMaster")
-        editor.dirty = False
+        self.assertEqual(editor.windowTitle().replace("[*]", ""), "改名 — EventSceneMaster")
+        editor.undo()
         editor.open_project()
         self.assertEqual(editor.next_root, str(two))
 

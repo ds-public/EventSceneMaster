@@ -1,0 +1,261 @@
+"""プレビューの描画、操作、音声との接続。"""
+
+import json
+import os
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from event_scene_master.editor import EditorWindow
+from event_scene_master.preview import PreviewWindow, paint_screen
+from event_scene_master.preview_audio import QtAudio, _loop_range, _panned
+from event_scene_master.script import MOTIONS
+from runtime_support import project, row, script, sprite, wav
+
+
+class _Audio:
+    def __init__(self, parent):
+        self.live, self.started, self.gains = {}, [], {}
+
+    def start(self, operation_id, path, data, finished, failed):
+        self.live[operation_id] = finished
+        self.started.append((Path(path).name, data["volume"], data["loop"]))
+
+    def set_gain(self, operation_id, gain):
+        self.gains[operation_id] = gain
+
+    def stop(self, operation_id):
+        self.live.pop(operation_id, None)
+
+
+class Preview(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        area = TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.root = Path(area.name)
+        self.sound = self.root / "Music.wav"
+        wav(self.sound, loop=True)
+
+    def window(self, width, height, *scripts, **options):
+        window = PreviewWindow(project(self.root, *scripts, width=width, height=height, **options), audio_factory=_Audio)
+        self.addCleanup(window.close)
+        return window
+
+    def pixel(self, window, x, y):
+        """仮想画面の左下を原点とした位置の色。"""
+        frame, (width, height) = window.canvas.render_frame(), window.canvas.virtual_size
+        scale = min(frame.width() / width, frame.height() / height)
+        return frame.pixelColor(int((frame.width() - width * scale) / 2 + x * scale),
+                                int((frame.height() - height * scale) / 2 + (height - y) * scale))
+
+    def test_position_scale_flip_and_priority(self):
+        window = self.window(384, 216, script("A", row("AddSprite", asset="actor", instance="a", x=100, y=150, scale=2, flip=True),
+                                              row("AddSprite", asset="actor", instance="b", x=100, y=150, alpha=.5, priority=-1),
+                                              row("ShowMessage", text="文")))
+        window.play(automatic=False)
+        self.assertEqual(self.pixel(window, 292 + 14, 150 + 14).name(), "#f02020")
+        self.assertNotEqual(self.pixel(window, 292 + 18, 150).name(), "#f02020")
+
+    def test_animation_holds_the_last_frame(self):
+        window = self.window(384, 216, script("A", row("AddSprite", asset="actor", instance="a", y=150),
+                                              row("PlayAnimation", instance="a", animation="Blink"), row("WaitAll"), row("ShowMessage", text="文")))
+        window.play(automatic=False)
+        self.assertEqual(self.pixel(window, 192, 150).name(), "#f02020")
+        window.frame(.5)
+        self.assertEqual(self.pixel(window, 192, 150).name(), "#d0a020")
+        self.assertIsNone(window.engine.prompt)
+        window.frame(1)
+        self.assertIsNotNone(window.engine.prompt)
+        self.assertEqual(self.pixel(window, 192, 150).name(), "#d0a020")
+
+    def test_sprite_color_is_argb(self):
+        sprite(self.root / "Sprites/Actor", colors=(("Idle", "#FFFFFF"), ("Blink", "#FFFFFF")), tint="#80FF0000")
+        wav(self.root / "Sounds/曲.wav")
+        wav(self.root / "Sounds/音.wav")
+        window = self.window(384, 216, script("A", row("AddSprite", asset="actor", instance="a", y=150), row("ShowMessage", text="文")))
+        window.play(automatic=False)
+        color = self.pixel(window, 188, 154)
+        self.assertGreater(color.red(), 200)
+        self.assertTrue(80 < color.green() < 140, color.name())
+
+    def test_screen_motions(self):
+        """隠す途中と見せる途中の、塗られている場所。半透明の色も使える。"""
+        places = {"middle": (50, 50), "left": (5, 50), "right": (95, 50), "top": (50, 5), "bottom": (50, 95)}
+        hidden = {"center": {"middle"}, "edges": {"left", "right", "top", "bottom"}, "left": {"left"}, "right": {"right"},
+                  "top": {"top"}, "bottom": {"bottom"}}
+        for motion in MOTIONS:
+            for direction in ("hide", "show"):
+                with self.subTest(motion, direction=direction):
+                    image = QImage(100, 100, QImage.Format.Format_RGB32)
+                    image.fill(QColor("white"))
+                    painter = QPainter(image)
+                    paint_screen(painter, {"color": "#80000000", "motion": motion, "direction": direction, "progress": .4}, QRectF(0, 0, 100, 100))
+                    painter.end()
+                    painted = {name for name, place in places.items() if image.pixelColor(*place).name() != "#ffffff"}
+                    if motion == "uniform":
+                        self.assertEqual(painted, set(places))
+                        self.assertAlmostEqual(image.pixelColor(50, 50).red(), 255 * (1 - 128 / 255 * (.4 if direction == "hide" else .6)), delta=2)
+                    else:
+                        self.assertEqual(painted, hidden[motion] if direction == "hide" else set(places) - hidden[motion])
+                        self.assertAlmostEqual(min(image.pixelColor(*place).red() for place in places.values()), 127, delta=2)
+
+    def test_values_choices_and_audio(self):
+        window = self.window(384, 216, script("A", row("PlayBgm", asset="曲", volume=.5, fadeIn=1), row("PlaySe", asset="音"),
+                                              row("ShowMessage", text="%名前1%さん", speaker="人"),
+                                              row("ShowChoices", choices=[{"text": "はい", "label": "終"}, {"text": "いいえ", "label": "終"}]),
+                                              row("ShowMessage", "終", text="終")))
+        window.play(automatic=False)
+        self.assertIn("名前1", window.result_text.text())
+        sent = []
+        window.values_changed.connect(sent.append)
+        window.values.add()
+        window.values.table.item(0, 1).setText("アキラ")
+        self.assertEqual(sent[-1], {"名前1": "アキラ"})
+        window.audio.started.clear()
+        window.play(automatic=False)
+        self.assertEqual((window.canvas.message, window.canvas.speaker), ("アキラさん", "人"))
+        self.assertEqual(window.audio.started, [("曲.wav", .5, True), ("音.wav", 1, False)])
+        window.frame(.5)
+        self.assertIn(.5, window.audio.gains.values())
+        for _ in range(2):
+            QTest.keyClick(window.canvas, Qt.Key.Key_Return)
+        self.assertEqual(len(window.canvas.choices), 2)
+        self.assertIsNone(window.canvas.message)
+        QTest.keyClick(window.canvas, Qt.Key.Key_2)
+        self.assertEqual(window.canvas.message, "終")
+        window.stop()
+        self.assertFalse(window.audio.live or window.canvas.sprites)
+
+    def test_errors_tell_the_place(self):
+        window = self.window(384, 216, script("A", row("WaitAll"), row("RemoveSprite", instance="a")), script("B", row("AddSprite", asset="actor", instance="a")))
+        places = []
+        window.failed.connect(lambda *place: places.append(place))
+        self.assertEqual(window.play("A", automatic=False).status, "error")
+        self.assertEqual(places, [("A", 1)])
+        self.assertIn("A の 2 行目", window.result_text.text())
+
+    def test_events_come_first(self):
+        store = project(self.root, script("サブ", row("RemoveSprite", instance="a")), script("起点", row("AddSprite", asset="actor", instance="a"), row("Call", script="サブ")))
+        token = store.start(os.getpid())["session"]
+        store.set_event(token, "起点", True)
+        store.commit(token)
+        store.end(token)
+        window = PreviewWindow(store, audio_factory=_Audio)
+        self.addCleanup(window.close)
+        self.assertEqual([window.scripts.itemText(index) for index in range(2)], ["起点", "サブ"])
+        self.assertEqual(window.play(automatic=False).status, "completed")
+        self.assertEqual(window.play("サブ", automatic=False).status, "error")
+        self.assertIn("「サブ」はイベントの起点ではありません", window.result_text.text())
+        editor = EditorWindow(store)
+        self.addCleanup(editor.close)
+        self.assertEqual(editor.active_id, "起点")
+
+    def test_missing_files(self):
+        """音声がなければ知らせて続け、スプライトがなければ止まる。"""
+        window = self.window(384, 216, script("A", row("PlaySe", asset="音"), row("AddSprite", asset="actor", instance="a")))
+        (self.root / "Sounds/音.wav").unlink()
+        self.assertEqual(window.play(automatic=False).status, "completed")
+        self.assertIn("音声「音」を再生できません", window.result_text.text())
+        (self.root / "Sprites/Actor/Actor.json").unlink()
+        self.assertEqual(window.play(automatic=False).error.code, "missing_asset_file")
+
+    def test_atlas(self):
+        window = self.window(384, 216, script("A", row("AddSprite", asset="actor", instance="a", y=150), row("ShowMessage", text="文")))
+        folder = self.root / "Sprites/Actor"
+        atlas = QImage(16, 16, QImage.Format.Format_RGBA8888)
+        atlas.fill(QColor("#00FF00"))
+        self.assertTrue(atlas.save(str(folder / "Atlas.png")))
+        (folder / "Atlas.json").write_text(json.dumps({"type": "SpriteAtlas", "formatVersion": 1, "rects": [
+            {"image": "Idle", "x": 1, "y": 1, "width": 4, "height": 4}, {"image": "Blink", "x": 8, "y": 1, "width": 4, "height": 4}]}), encoding="utf-8")
+        definition = json.loads((folder / "Actor.json").read_bytes())
+        (folder / "Actor.json").write_text(json.dumps({**definition, "atlas_image": "Atlas", "atlas_rects": "Atlas"}), encoding="utf-8")
+        window.play(automatic=False)
+        self.assertEqual(self.pixel(window, 192, 150).name(), "#00ff00")
+
+    def test_loop_range(self):
+        self.assertEqual(_loop_range(self.sound), (100, 200))
+        samples = Path(__file__).resolve().parents[2] / "Samples/SoundAssets/BGM"
+        for path in samples.glob("*.ogg"):
+            start, end = _loop_range(path)
+            self.assertLess(start, end)
+
+    def test_message_reveals_graphemes_then_waits_for_a_separate_enter(self):
+        scene = script("Scene",
+            row("ShowMessage", text="か\u3099😀です"),
+            row("ShowMessage", text="次の台詞"))
+        window = self.window(320, 240, scene)
+        window.show()
+        window.play(automatic=False)
+        canvas = window.canvas
+        self.assertEqual(canvas.virtual_size, (320, 240))
+        self.assertEqual(canvas.render_frame().size().toTuple(), (432, 243))
+        self.assertEqual(canvas.visible_message, "")
+        self.assertFalse(canvas.message_waiting)
+        window.frame(.04)
+        self.assertEqual(canvas.visible_message, "か\u3099")
+        window.frame(.08)
+        self.assertEqual(canvas.visible_message, "か\u3099😀")
+        guide_pixel = (374, 205)
+        self.assertNotEqual(canvas.render_frame().pixelColor(*guide_pixel).name(), "#344969")
+
+        QTest.keyClick(canvas, Qt.Key.Key_Return)
+        self.assertEqual(canvas.visible_message, "か\u3099😀です")
+        self.assertTrue(canvas.message_waiting)
+        self.assertEqual(canvas.render_frame().pixelColor(*guide_pixel).name(), "#344969")
+        self.assertIsNone(window.engine.result)
+
+        QTest.keyClick(canvas, Qt.Key.Key_Return)
+        self.assertEqual(canvas.message, "次の台詞")
+        self.assertEqual(canvas.visible_message, "")
+        self.assertFalse(canvas.message_waiting)
+        window.frame(.12)
+        self.assertEqual(canvas.visible_message, "次")
+        window.frame(.25)
+        self.assertEqual(canvas.visible_message, "次の台詞")
+        self.assertTrue(canvas.message_waiting)
+        QTest.keyClick(canvas, Qt.Key.Key_Enter)
+        self.assertIsNone(canvas.visible_message)
+        self.assertEqual(window.engine.result.status, "completed")
+
+    def test_qt_multimedia_connection_and_channel_gains(self):
+        self.assertEqual(struct.unpack("<hh", _panned(struct.pack("<hh", 200, -200), -1)), (200, 0))
+        audio = QtAudio()
+        errors = []
+        audio.start("qt", self.sound, {"gain": 1, "loop": True, "pan": 0,
+                            "volume": .25, "pitch": 1.1}, lambda: None, errors.append)
+        voice = audio.voices["qt"]
+        self.assertEqual(Path(voice.player.source().toLocalFile()), self.sound)
+        self.assertAlmostEqual(voice.output.volume(), .25)
+        self.assertAlmostEqual(voice.player.playbackRate(), 1.1)
+        audio.set_gain("qt", .5)
+        self.assertAlmostEqual(voice.output.volume(), .125)
+        audio.stop("qt")
+        self.assertFalse(audio.voices)
+
+    def test_qt_decoder_outputs_stereo_with_requested_pan(self):
+        audio = QtAudio()
+        self.addCleanup(audio.stop, "qt")
+        errors = []
+        # 音声デバイスの有無に依存せず、デコード結果の左右 PCM を検証する。
+        audio.start("qt", self.sound, {"gain": 1, "loop": False, "pan": -1,
+                            "volume": .5, "pitch": 1}, lambda: None, errors.append)
+        voice = audio.voices["qt"]
+        for _ in range(100):
+            if voice.buffer is not None or errors:
+                break
+            QTest.qWait(20)
+        self.assertIsNotNone(voice.buffer, errors)
+        rendered = bytes(voice.buffer.data())
+        self.assertEqual(struct.unpack_from("<hh", rendered, rendered.index(b"data") + 8), (200, 0))

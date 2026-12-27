@@ -8,12 +8,13 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from .assets import AssetError, PRODUCERS
-from .deploy import SharedCandidate, deploy, read_deployment
-from .original import SceneOriginal
+from .assets import AssetError, relative_root
+from .commands import describe
+from .deploy import deploy, read_deployment
 from .project_file import project_root
+from .script import KINDS, MOTIONS, ContractError, read_json
 from .storage import ProjectError, ProjectStore
-from .validation import ContractError
+from .text_conversion import TEXT_CONVERSIONS
 
 
 class _Parser(argparse.ArgumentParser):
@@ -23,63 +24,78 @@ class _Parser(argparse.ArgumentParser):
 
 def _parse(argv):
     parser = _Parser(description="EventSceneMaster プロジェクト操作")
-    parser.add_argument("--project", type=Path, help="制作プロジェクトのフォルダか、その管理ファイル（*.esm.json）。editor だけは、省くと一覧から選ぶ")
+    parser.add_argument("--project", type=Path,
+                        help="制作プロジェクトのフォルダか、その管理ファイル（*.esm.json）。editor だけは、省くと一覧から選ぶ")
     parser.add_argument("--session", default=os.environ.get("EVENT_SCENE_MASTER_SESSION"),
                         help="session-start で返された作業トークン")
     commands = parser.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init")
+
+    def add(name, description, *positional):
+        command = commands.add_parser(name, help=description, description=description)
+        for item in positional:
+            command.add_argument(item)
+        return command
+
+    init = add("init", "プロジェクトを作る")
     init.add_argument("--width", type=int, required=True)
     init.add_argument("--height", type=int, required=True)
-    init.add_argument("--text-conversion", choices=("none", "ja"), default="none")
+    init.add_argument("--text-conversion", choices=tuple(TEXT_CONVERSIONS), default="none")
     init.add_argument("--name", default="", help="プロジェクトの名前")
     init.add_argument("--memo", default="", help="プロジェクトの説明")
-    describe = commands.add_parser("project-set", help="プロジェクトの名前と説明の変更")
-    describe.add_argument("--name")
-    describe.add_argument("--memo")
-    start = commands.add_parser("session-start")
+    project = add("project-set", "プロジェクトの名前と説明を変える")
+    project.add_argument("--name")
+    project.add_argument("--memo")
+    start = add("session-start", "作業を始める")
     start.add_argument("--owner-pid", type=int, required=True, help="作業を統括する長寿命プロセスの PID")
-    for name in ("status", "inspect", "validate", "commit", "session-end", "preview"):
-        commands.add_parser(name)
-    editor = commands.add_parser("editor")
-    editor.add_argument("--initialize", action="store_true",
-                        help="未初期化のフォルダを解像度の確認後に初期化する")
-    put = commands.add_parser("scene-put")
-    put.add_argument("source", help="UTF-8 原本のパス。- は標準入力")
-    put.add_argument("--name", help="一覧の表示名")
-    remove = commands.add_parser("scene-remove")
-    remove.add_argument("script_id")
-    deploy = commands.add_parser("scene-deploy")
-    deploy.add_argument("script_id")
-    deploy.add_argument("selection", choices=("on", "off"))
-    move = commands.add_parser("scene-move")
-    move.add_argument("script_id")
-    move.add_argument("index", type=int, help="0 始まりの一覧位置")
-    asset = commands.add_parser("asset-import")
-    asset.add_argument("asset_id")
-    asset.add_argument("producer", choices=tuple(PRODUCERS))
-    asset.add_argument("source", type=Path)
-    asset.add_argument("--dependency", action="append", default=[], help="素材のフォルダからの相対パス")
-    resolve = commands.add_parser("asset-resolve")
-    resolve.add_argument("asset_id")
-    compare = commands.add_parser("asset-compare")
-    compare.add_argument("asset_id")
-    compare.add_argument("candidate", type=Path)
-    compare.add_argument("--dependency", action="append", default=[], help="候補のフォルダからの相対パス")
-    export = commands.add_parser("deploy")
-    export.add_argument("--output", type=Path, required=True, help="配布先のゲームルート")
-    export.add_argument("--shared", action="append", nargs=2, default=[],
-                        metavar=("ASSET_ID", "PATH"), help="照合する共有候補")
-    export.add_argument("--shared-dependency", action="append", nargs=2, default=[],
-                        metavar=("ASSET_ID", "RELATIVE_PATH"), help="共有候補の追加依存")
-    verify_export = commands.add_parser("deploy-validate")
-    verify_export.add_argument("--output", type=Path, required=True)
+    add("commit", "編集を確定する")
+    add("session-end", "作業を終える。確定していない編集は捨てる")
+    add("status", "作業中かどうかと、確定済みの版")
+    add("commands", "命令の定義の一覧")
+    add("inspect", "プロジェクトの全体の内容")
+    add("validate", "問題の一覧")
+    put = add("script-put", "スクリプトの追加と更新")
+    put.add_argument("source", help="UTF-8 の JSON のパス。- は標準入力")
+    add("script-remove", "スクリプトの削除", "script_id")
+    selection = add("script-deploy", "デプロイの対象にするか", "script_id")
+    selection.add_argument("selection", choices=("on", "off"))
+    move = add("script-move", "一覧の中の移動", "script_id")
+    move.add_argument("index", type=int, help="0 から数えた位置")
+    event = add("event-set", "イベントの起点にするか", "script_id")
+    event.add_argument("selection", choices=("on", "off"))
+    roots = add("roots-set", "素材のルートフォルダ")
+    roots.add_argument("--sprites", type=Path)
+    roots.add_argument("--sounds", type=Path)
+    add("asset-find", "ルートフォルダにある素材の候補")
+    asset = add("asset-set", "素材の登録と更新", "asset_id")
+    asset.add_argument("kind", choices=KINDS)
+    asset.add_argument("path", help="ルートフォルダからの相対パス")
+    add("asset-remove", "素材の登録の削除", "asset_id")
+    effect = add("effect-set", "画面演出の登録と更新", "effect_id")
+    effect.add_argument("--name", required=True)
+    effect.add_argument("--memo", default="")
+    effect.add_argument("--color", required=True, help="#AARRGGBB")
+    effect.add_argument("--motion", choices=MOTIONS, required=True)
+    effect.add_argument("--duration", type=float, required=True, help="秒数")
+    add("effect-remove", "画面演出の削除", "effect_id")
+    value = add("value-set", "プレビューで使う外部の値", "name")
+    value.add_argument("value")
+    add("value-remove", "プレビューで使う外部の値の削除", "name")
+    export = add("deploy", "ゲーム用のファイルを出力する")
+    export.add_argument("--output", type=Path, required=True, help="出力先のフォルダ。中に EventScenes を作る")
+    check = add("deploy-validate", "出力を読み直して確かめる")
+    check.add_argument("--output", type=Path, required=True)
+    add("preview", "プレビューを開く")
+    editor = add("editor", "編集画面を開く")
+    editor.add_argument("--initialize", action="store_true", help="未初期化のフォルダを解像度の確認後に初期化する")
     args = parser.parse_args(argv)
-    if args.project is None and (args.command != "editor" or args.initialize):
+    if args.project is None and args.command != "commands" and (args.command != "editor" or args.initialize):
         parser.error("--project を指定してください。")
     return args
 
 
 def _run(args):
+    if args.command == "commands":
+        return describe()
     try:
         store = ProjectStore(project_root(args.project)) if args.project else None
     except ValueError as error:
@@ -89,10 +105,7 @@ def _run(args):
         case "init":
             return store.initialize(args.width, args.height, args.text_conversion, args.name, args.memo)
         case "project-set":
-            values = {key: getattr(args, key) for key in ("name", "memo") if getattr(args, key) is not None}
-            if not values:
-                raise ProjectError("invalid_arguments", "--name か --memo を指定してください。")
-            return store.describe(token, **values)
+            return store.describe(token, **_given(args, "name", "memo"))
         case "session-start":
             return store.start(args.owner_pid)
         case "status":
@@ -105,39 +118,41 @@ def _run(args):
             return store.commit(token)
         case "session-end":
             return store.end(token)
-        case "scene-put":
+        case "script-put":
             data = sys.stdin.buffer.read() if args.source == "-" else Path(args.source).read_bytes()
-            return store.put_scene(token, SceneOriginal.from_json(data), args.name)
-        case "scene-remove":
-            return store.remove_scene(token, args.script_id)
-        case "scene-deploy":
+            return store.put_script(token, read_json(data))
+        case "script-remove":
+            return store.remove_script(token, args.script_id)
+        case "script-deploy":
             return store.set_deploy(token, args.script_id, args.selection == "on")
-        case "scene-move":
-            return store.move_scene(token, args.script_id, args.index)
-        case "asset-import":
-            return store.import_asset(token, args.asset_id, args.producer, args.source,
-                                      tuple(args.dependency))
-        case "asset-resolve":
-            return store.resolve_asset(args.asset_id, token)
-        case "asset-compare":
-            return store.compare_asset(args.asset_id, args.candidate, tuple(args.dependency), token)
+        case "script-move":
+            return store.move_script(token, args.script_id, args.index)
+        case "event-set":
+            return store.set_event(token, args.script_id, args.selection == "on")
+        case "roots-set":
+            return store.set_roots(token, **{
+                name: relative_root(store.root, folder) for name, folder in _given(args, "sprites", "sounds").items()})
+        case "asset-find":
+            return store.find_assets(token)
+        case "asset-set":
+            return store.set_asset(token, args.asset_id, args.kind, args.path)
+        case "asset-remove":
+            return store.remove_asset(token, args.asset_id)
+        case "effect-set":
+            return store.set_effect(token, args.effect_id, {
+                key: getattr(args, key) for key in ("name", "memo", "color", "motion", "duration")})
+        case "effect-remove":
+            return store.remove_effect(token, args.effect_id)
+        case "value-set":
+            return store.set_value(token, args.name, args.value)
+        case "value-remove":
+            return store.set_value(token, args.name, None)
         case "deploy":
-            candidates = dict(args.shared)
-            if len(candidates) != len(args.shared):
-                raise ProjectError("duplicate_shared_candidate", "同じ素材の共有候補を複数指定できません。")
-            dependencies = {key: [] for key in candidates}
-            for key, name in args.shared_dependency:
-                if key not in dependencies:
-                    raise ProjectError("unknown_shared_candidate", "追加依存の共有候補が指定されていません。")
-                dependencies[key].append(name)
-            return deploy(store, args.output, token=token, shared={
-                key: SharedCandidate(Path(path), tuple(dependencies[key]))
-                for key, path in candidates.items()
-            })
+            return deploy(store, args.output, token=token)
         case "deploy-validate":
-            deployment = read_deployment(args.output)
-            return {"scenes": [script["scriptId"] for script in deployment.scripts],
-                    "assets": sorted(deployment.assets["assets"]), "warnings": deployment.warnings}
+            found = read_deployment(args.output)
+            return {"scripts": [script["scriptId"] for script in found["scripts"]],
+                    "assets": sorted(found["shared"]["assets"]), "warnings": found["warnings"]}
         case "preview":
             try:
                 from .preview import run_preview
@@ -151,6 +166,14 @@ def _run(args):
                 raise ProjectError("editor_unavailable", "PySide6 を読み込めません。setup.bat を実行してください。") from error
             return {"exitCode": run_editor(store, initialize=args.initialize)}
     raise AssertionError(args.command)
+
+
+def _given(args, *names):
+    """指定された引数。1 つもなければエラー。"""
+    values = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
+    if not values:
+        raise ProjectError("invalid_arguments", " か ".join("--" + name for name in names) + " を指定してください。")
+    return values
 
 
 def main(argv=None) -> int:

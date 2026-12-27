@@ -1,172 +1,65 @@
-"""プロジェクト原本を編集し、CLI への作業引き継ぎを行う Qt GUI。"""
+"""イベントスクリプトの編集画面。CLI への作業の引き継ぎも行う。"""
 
-from copy import deepcopy
-from dataclasses import dataclass
+import json
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QActionGroup
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenuBar, QMessageBox,
-    QPushButton, QScrollArea, QSpinBox, QSplitter, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
-from .assets import PRODUCERS
+from .assets import ROOTS, AssetError, AssetLibrary
 from .backup import drop_backup, read_backup, write_backup
-from .commands import COMMANDS, LEGACY_COMMANDS, SCENE_VERSION, Field
+from .commands import COMMANDS
 from .deploy import deploy
-from .editor_fields import Fields, _summary
+from .document import Document, State
+from .editor_dialogs import (
+    AssetPicker, AssetSettings, EffectEditor, NameEditor, RootSettings, ScriptSettings, confirm,
+)
+from .editor_fields import RowForm
 from .preferences import preferences
-from .project_file import read_project
 from .preview import PreviewWindow, show_in_work_area
+from .preview_audio import QtAudio
+from .preview_sprites import CompositeSprite
+from .project_file import read_project
 from .qt_dialogs import FileDialog
+from .script import Checker, check_row, first_script, script_role
+from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
-from .storage import ProjectError, ProjectStore, script_folder
-from .text_conversion import TEXT_CONVERSIONS, load_text_conversion
-from .theme import application
+from .storage import ProjectError, ProjectStore
+from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
+from .theme import application, colors
 
 
-_COMMAND_DEFINITIONS = {**LEGACY_COMMANDS, **COMMANDS}
-_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
-_CHILDREN = {"commands", "then", "else", "default"}
+ITEM = Qt.ItemDataRole.UserRole
+ROLES = {"event": "イベントの起点", "middle": "途中のスクリプト（Jump で移る）", "sub": "サブルーチン（Call で呼ぶ）",
+         "unused": "どこからも使われていない"}
+# 素材の一覧のタブ（表示、含める種別）。最初の種別を、登録するときに付ける
+TABS = (("スプライト", ("sprite", "particle")), ("SE", ("se",)), ("BGM", ("bgm",)), ("Jingle", ("jingle",)))
+THUMBNAIL = 110
 # バックアップの間隔（分）の選択肢と、既定。0 はバックアップしない。
 BACKUP_INTERVALS, DEFAULT_BACKUP_INTERVAL = (0, 5, 10, 30, 60), 10
 
 
-@dataclass
-class _Row:
-    node: dict
-    owner: list | None
-    depth: int
-    title: str = ""
-    branch: str = ""
-
-
-class CommandTable(QAbstractTableModel):
-    """分岐を見出し行で表し、実際の命令列を順序どおり編集する。"""
-
-    edited = Signal()
-    headers = ("ラベル・構造", "命令・入力値", "インスタンス", "引数")
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.rows = []
-        self.commands = []
-        self.folded = set()
-        self.labels = {}
-        self.argument_labels = {}
-
-    def show_commands(self, commands):
-        self.commands = commands
-        self.folded.clear()
-        self.rebuild()
-
-    def rebuild(self):
-        self.beginResetModel()
-        self.rows = list(self._flatten(self.commands, 0))
-        self.endResetModel()
-
-    def _flatten(self, commands, depth):
-        for node in commands:
-            yield _Row(node, commands, depth)
-            if id(node) in self.folded:
-                continue
-            fields = _COMMAND_DEFINITIONS[node["command"]].fields
-            for field in fields:
-                name = field.name
-                if name in _CHILDREN:
-                    title = {"then": "成立時", "else": "不成立時", "default": "その他", "commands": "繰り返し"}[name]
-                    yield _Row(node, None, depth + 1, title, name)
-                    yield from self._flatten(node.get(name, []), depth + 2)
-                elif name in {"choices", "cases"}:
-                    for item in node.get(name, []):
-                        title = item.get("text", _summary(item.get("match", "")))
-                        yield _Row(item, None, depth + 1, title, "commands")
-                        yield from self._flatten(item.get("commands", []), depth + 2)
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.headers)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            if section == 2:
-                return self.argument_labels.get("instanceName", "instanceName")
-            return self.headers[section]
-        return super().headerData(section, orientation, role)
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
-            return None
-        row = self.rows[index.row()]
-        column = index.column()
-        if row.owner is None:
-            return "　" * row.depth + row.title if column == 0 else ""
-        node = row.node
-        if column == 0:
-            if role == Qt.ItemDataRole.EditRole:
-                return node.get("label", "")
-            return "　" * row.depth + node.get("label", "")
-        if column == 1:
-            label = self.labels.get(node["command"], node["command"])
-            if "assetId" in node or "targetScriptId" in node:
-                label += f"（{node.get('assetId', node.get('targetScriptId'))}）"
-            return label
-        if column == 2:
-            return node.get("instanceName", "")
-        if role == Qt.ItemDataRole.EditRole and node["command"] == "ShowMessage":
-            return node.get("text", "")
-        fields = {field.name: field for field in _COMMAND_DEFINITIONS[node["command"]].fields}
-        return "  |  ".join(
-            f"{self.argument_labels.get(name, name)}="
-            f"{_summary(value, self.argument_labels, named=fields[name].rule in {'valueMap', 'targetMap'})}"
-            for name, value in node.items() if name in fields
-            and name not in _CHILDREN | {"instanceName", "assetId", "targetScriptId"}
-        )
-
-    def flags(self, index):
-        flags = super().flags(index)
-        if index.isValid():
-            row = self.rows[index.row()]
-            if row.owner is not None and (index.column() == 0 or
-                    index.column() == 3 and row.node["command"] == "ShowMessage"):
-                flags |= Qt.ItemFlag.ItemIsEditable
-        return flags
-
-    def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
-        if role != Qt.ItemDataRole.EditRole or not self.flags(index) & Qt.ItemFlag.ItemIsEditable:
-            return False
-        node = self.rows[index.row()].node
-        if index.column() == 3:
-            node["text"] = str(value)
-        elif value:
-            node["label"] = str(value)
-        else:
-            node.pop("label", None)
-        self.dataChanged.emit(index, index)
-        self.edited.emit()
-        return True
-
-
 class EditorWindow(QWidget):
-    """複数の原本を下書きとして編集し、保存・プレビュー・配布を実行する。"""
+    """スクリプトと共有データを編集し、保存、プレビュー、デプロイを行う。"""
 
     def __init__(self, store, parent=None, *, poll_interval=100, backup_interval=DEFAULT_BACKUP_INTERVAL):
         super().__init__(parent)
         self.store = store
         self.editor_id = store.register_editor()
         self.resize(1600, 900)
-        self.scenes = []
+        self.document = Document()
+        self.names = Names()
         self.revision = None
         self.active_id = None
-        self.dirty = self.field_dirty = self.locked = self._syncing = self._polling = False
-        self._row = self._fields = self._command = self._apply = self._preview = None
-        self._loaded = False
-        self._assets = {"assets": {}}
+        self.locked = self._syncing = self._polling = self._loaded = False
+        self._form = self._preview = self._snapshot = None
+        self._problems = []
         self.backup_interval = backup_interval if backup_interval in BACKUP_INTERVALS else DEFAULT_BACKUP_INTERVAL
         self.next_root = None
         self._ui()
@@ -180,95 +73,128 @@ class EditorWindow(QWidget):
         self.poll()
         self.timer.start()
 
+    @property
+    def dirty(self):
+        return self.document.dirty
+
+    def _buttons(self, layout, *items):
+        """items は (表示, 処理) か、区切りの None。{処理: ボタン} を返す。"""
+        found = {}
+        for item in items:
+            if item is None:
+                layout.addSpacing(12)
+                continue
+            text, action, *tip = item
+            button = QPushButton(text, toolTip=tip[0] if tip else "")
+            button.clicked.connect(lambda _, run=action: run())
+            layout.addWidget(button)
+            found[action] = button
+        return found
+
     def _ui(self):
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 4, 6, 6)
         self._menus(outer)
         self.panel = QWidget()
         outer.addWidget(self.panel)
         layout = QVBoxLayout(self.panel)
+        layout.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         layout.addLayout(bar)
-        for label, action in (("保存", self.save), ("デプロイ", self.export)):
-            button = QPushButton(label)
-            button.clicked.connect(action)
-            bar.addWidget(button)
+        self._buttons(bar, ("画面演出…", self.edit_effects), ("命令の名前…", self.edit_names), ("素材のフォルダ…", self.edit_roots))
         bar.addStretch()
-        self.play_button = QPushButton("再生")
-        self.play_button.clicked.connect(lambda: self.preview(start=True))
-        bar.addWidget(self.play_button)
-        self.compile_preview = QCheckBox("JSON にコンパイルして再生")
-        self.compile_preview.setToolTip("編集中の全シーンを変換して再読込し、選択中のシーンから再生します")
-        bar.addWidget(self.compile_preview)
+        self.save_button = self._buttons(bar, ("保存", self.save, "Ctrl + S"), ("デプロイ", self.export), None)[self.save]
+        self.play_button = self._buttons(bar, ("▶ 再生", lambda: self.preview(start=True), "選んでいるスクリプトを、先頭から再生します")).popitem()[1]
         split = QSplitter()
         layout.addWidget(split, 1)
-        side = QWidget()
-        lists = QVBoxLayout(side)
-        self.project_name = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
-        lists.addWidget(self.project_name)
-        lists.addWidget(QLabel("イベントスクリプト一覧"))
-        script_tools = QHBoxLayout()
-        lists.addLayout(script_tools)
-        self.script_add = QPushButton("スクリプト追加")
-        self.script_settings = QPushButton("スクリプト設定")
-        self.script_remove = QPushButton("スクリプト削除")
-        for button, action in ((self.script_add, self.new_scene), (self.script_settings, self.scene_settings),
-                               (self.script_remove, self.remove_scene)):
-            button.clicked.connect(action)
-            script_tools.addWidget(button)
-        self.script_settings.setEnabled(False)
-        self.script_remove.setEnabled(False)
-        self.scene_list = QTreeWidget()
-        self.scene_list.setHeaderHidden(True)
-        self.scene_list.currentItemChanged.connect(self._activate)
-        self.scene_list.itemChanged.connect(self._deploy_changed)
-        lists.addWidget(self.scene_list)
-        lists.addWidget(QLabel("アセットブラウザ"))
-        asset_tools = QHBoxLayout()
-        lists.addLayout(asset_tools)
-        self.asset_add = QPushButton("アセット追加")
-        self.asset_remove = QPushButton("アセット削除")
-        for button, action in ((self.asset_add, self.add_asset), (self.asset_remove, self.remove_asset)):
-            button.clicked.connect(action)
-            asset_tools.addWidget(button)
-        self.asset_remove.setEnabled(False)
-        self.asset_list = QListWidget()
-        self.asset_list.currentItemChanged.connect(lambda current, _: self.asset_remove.setEnabled(current is not None))
-        lists.addWidget(self.asset_list)
-        split.addWidget(side)
-        center = QWidget()
-        rows = QVBoxLayout(center)
-        tools = QHBoxLayout()
-        rows.addLayout(tools)
-        for label, action in (("命令を追加", self.add_row), ("削除", self.remove_row), ("上へ", lambda: self.move_row(-1)),
-                              ("下へ", lambda: self.move_row(1)), ("折りたたみ", self.fold_row)):
-            button = QPushButton(label)
-            button.clicked.connect(action)
-            tools.addWidget(button)
-        self.model = CommandTable(self)
-        self.model.edited.connect(self._inline_edited)
-        self.table = QTableView()
-        self.table.setModel(self.model)
-        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 128)
-        self.table.setColumnWidth(1, 230)
-        self.table.setColumnWidth(2, 116)
-        self.table.selectionModel().currentChanged.connect(self._select_row)
-        rows.addWidget(self.table)
-        split.addWidget(center)
-        scroll = QScrollArea(widgetResizable=True)
-        properties = QWidget()
-        self.properties = QVBoxLayout(properties)
-        scroll.setWidget(properties)
-        split.addWidget(scroll)
+        split.addWidget(self._side())
+        split.addWidget(self._center())
+        self.scroll = QScrollArea(widgetResizable=True)
+        split.addWidget(self.scroll)
         split.setStretchFactor(1, 1)
-        split.setSizes([340, 910, 350])
+        split.setSizes([290, 960, 350])
+        foot = QHBoxLayout()
+        layout.addLayout(foot)
+        self.problem_line = QPushButton(flat=True, toolTip="次の問題のある行へ移ります")
+        self.problem_line.clicked.connect(lambda: self.next_problem())
+        foot.addWidget(self.problem_line)
         self.status_line = QLabel()
         self.status_line.setWordWrap(True)
-        layout.addWidget(self.status_line)
+        foot.addWidget(self.status_line, 1)
         self.mask = QLabel("AIが作業中です", self, alignment=Qt.AlignmentFlag.AlignCenter)
         self.mask.setStyleSheet("background-color: rgba(16, 22, 34, 195); color: white; font-size: 22px;")
         self.mask.hide()
+
+    def _side(self):
+        side = QSplitter(Qt.Orientation.Vertical)
+        top = QWidget()
+        layout = QVBoxLayout(top)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.project_name = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
+        layout.addWidget(self.project_name)
+        self.script_list = QTreeWidget(headerHidden=True)
+        self.script_list.setToolTip("チェックを外したスクリプトは、デプロイに含めません")
+        self.script_list.currentItemChanged.connect(self._script_selected)
+        self.script_list.itemChanged.connect(self._deploy_changed)
+        self.script_list.itemDoubleClicked.connect(lambda item, _: item.data(0, ITEM) and self.script_settings())
+        layout.addWidget(self.script_list)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.script_buttons = self._buttons(row, ("追加", self.new_script), ("設定", self.script_settings), ("削除", self.remove_script))
+        row.addStretch()
+        side.addWidget(top)
+        bottom = QWidget()
+        layout = QVBoxLayout(bottom)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.tabs = QTabBar(expanding=False)
+        for label, _ in TABS:
+            self.tabs.addTab(label)
+        self.tabs.currentChanged.connect(lambda _: self._show_assets())
+        layout.addWidget(self.tabs)
+        self.asset_list = QListWidget()
+        self.asset_list.currentItemChanged.connect(lambda *_: self._show_asset())
+        self.asset_list.itemDoubleClicked.connect(lambda _: self.asset_settings())
+        layout.addWidget(self.asset_list, 1)
+        self.picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.picture.setFixedHeight(THUMBNAIL + 6)
+        layout.addWidget(self.picture)
+        self.listen_button = QPushButton("▶ 試聴")
+        self.listen_button.clicked.connect(lambda: self.listen())
+        layout.addWidget(self.listen_button)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.asset_buttons = self._buttons(row, ("登録", self.add_asset), ("設定", self.asset_settings), ("削除", self.remove_asset))
+        row.addStretch()
+        side.addWidget(bottom)
+        side.setSizes([380, 420])
+        self.audio, self._listening = QtAudio(self), False
+        return side
+
+    def _center(self):
+        center = QWidget()
+        layout = QVBoxLayout(center)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        up, down = lambda: self.move_rows(-1), lambda: self.move_rows(1)
+        items = (("命令を追加", self.add_row, "Insert"), ("削除", self.remove_rows, "Delete"), None,
+                 ("上へ", up, "Alt + ↑"), ("下へ", down, "Alt + ↓"), None,
+                 ("コピー", self.copy_rows, "Ctrl + C"), ("貼り付け", self.paste_rows, "Ctrl + V"), None,
+                 ("元に戻す", self.undo, "Ctrl + Z"), ("やり直し", self.redo, "Ctrl + Y"))
+        self.row_buttons = self._buttons(row, *items)
+        row.addStretch()
+        self.table = ScriptTable()
+        self.table.script.label_edited.connect(self._label_edited)
+        self.table.script.memo_edited.connect(self._memo_edited)
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self._selection_changed())
+        self.table.parameter_clicked.connect(lambda _, name: self._form and self._form.focus(name))
+        layout.addWidget(self.table)
+        for text, action, key in (item for item in items if item):
+            shortcut = QShortcut(QKeySequence(key.replace(" ", "").replace("↑", "Up").replace("↓", "Down")), self.table)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+        QShortcut(QKeySequence("Ctrl+S"), self, self.save)
+        return center
 
     def _menus(self, outer):
         self.menu_bar = QMenuBar(self)
@@ -302,7 +228,7 @@ class EditorWindow(QWidget):
         except (OSError, ValueError):
             name = None  # 名前が読めなくても、編集はできる。
         name = name or self.store.root.name
-        self.setWindowTitle(f"{name} — EventSceneMaster")
+        self.setWindowTitle(f"{name}[*] — EventSceneMaster")
         self.project_name.setText(f"ゲームプロジェクト  {name}")
         self.project_name.setToolTip(str(self.store.root))
 
@@ -336,20 +262,13 @@ class EditorWindow(QWidget):
         super().resizeEvent(event)
         self.mask.setGeometry(self.rect())
 
-    def _mark_dirty(self):
-        self.dirty = True
-        self.status_line.setText("未保存の変更があります")
-
-    def _inline_edited(self):
-        self._mark_dirty()
-        if self._row is not None and self._row.owner is not None and not self.field_dirty:
-            self._build_fields()
-
     def _mask(self, enabled):
         self.locked = enabled
         if enabled and self._preview is not None:
             self._preview.close()
             self._preview = None
+        if enabled:
+            self.stop_listening()
         self.panel.setEnabled(not enabled)
         self.menu_bar.setEnabled(not enabled)
         self.mask.setVisible(enabled)
@@ -385,22 +304,11 @@ class EditorWindow(QWidget):
         return box.clickedButton() == load
 
     def backup(self):
-        """未保存の変更を控える。入力中の欄は、画面を変えずに写しへ反映する。"""
-        if self.locked or not (self.dirty or self.field_dirty):
+        """未保存の変更を控える。"""
+        if self.locked or not self.dirty:
             return
         try:
-            copies = {}
-            scenes = deepcopy(self.scenes, copies)
-            if self.field_dirty and self._fields is not None and id(self._row.node) in copies:
-                try:
-                    new = self._input()
-                except ValueError:
-                    pass  # 入力の途中で値が定まらない欄は、反映済みの内容だけを控える。
-                else:
-                    node = copies[id(self._row.node)]
-                    node.clear()
-                    node.update(deepcopy(new))
-            write_backup(self.store, self.revision, scenes)
+            write_backup(self.store, self.revision, self.document.scripts, self.document.shared)
         except OSError as error:
             self.status_line.setText(f"バックアップを書き込めません: {error}")
 
@@ -412,7 +320,7 @@ class EditorWindow(QWidget):
 
     def _offer_backup(self):
         """最後に保存した後のバックアップがあれば、読み込むかを尋ねる。間隔が「無し」なら尋ねない。"""
-        if not self.backup_interval or self.locked or self.dirty or self.field_dirty or not self.isVisible():
+        if not self.backup_interval or self.locked or self.dirty or not self.isVisible():
             return
         found = read_backup(self.store, self.revision)
         revision = self.revision
@@ -421,10 +329,10 @@ class EditorWindow(QWidget):
         if self.locked or self.revision != revision:
             self.status_line.setText("CLI の作業が行われたため、バックアップを読み込めませんでした")
             return
-        self._release_form()
-        self.scenes = found[1]
-        self._populate_scenes(self.active_id)
-        self._mark_dirty()
+        document = Document(found[1], found[2])
+        document.saved = State(self.document.scripts, self.document.shared)
+        self.document = document
+        self.refresh()
         self.status_line.setText("バックアップを読み込みました。残すときは、保存してください")
 
     def poll(self):
@@ -454,16 +362,14 @@ class EditorWindow(QWidget):
 
     def _handoff(self, request):
         # モーダル確認中の再入を防ぎ、承認前に編集画面を無効化する。
-        unsaved = self.dirty or self.field_dirty
+        unsaved = self.dirty
         decision = self._ask_handoff() if unsaved else "discard"
         if decision == "cancel":
             self.store.answer_editor(self.editor_id, request, "cancel")
             return
         self._mask(True)
         try:
-            if decision == "save":
-                self._flush()
-            self.store.answer_editor(self.editor_id, request, decision, self.revision, self.scenes)
+            self.store.answer_editor(self.editor_id, request, decision, self.revision, self.document.scripts, self.document.shared)
             if unsaved:
                 self._drop_backup()
         except (OSError, ValueError, sqlite3.Error) as error:
@@ -476,421 +382,471 @@ class EditorWindow(QWidget):
 
     def _load(self):
         snapshot = self.store.inspect()
-        self.revision = snapshot["revision"]
-        self.scenes = snapshot["scenes"]
-        self._assets = snapshot["assets"]
-        self._snapshot = snapshot
-        self._loaded = True
-        self.dirty = self.field_dirty = False
-        self._release_form()
-        status = "保存済みの原本を読み込みました"
+        self.revision, self._snapshot, self._loaded = snapshot["revision"], snapshot, True
+        self.document = Document(snapshot["scripts"], snapshot["shared"])
+        status = "保存済みの内容を読み込みました"
         try:
-            self.model.labels, self.model.argument_labels = load_text_conversion(
-                self.store.root, snapshot["textConversion"])
+            self.names = load_names(self.store.root, snapshot["textConversion"])
         except (OSError, ValueError) as error:
-            self.model.labels, self.model.argument_labels = {}, {}
-            status = f"名称変換を読み込めません: {error}"
-        self._populate_scenes(self.active_id)
-        self._populate_assets()
+            self.names = Names()
+            status = f"命令の名前を読み込めないため、共通名で表示します: {error}"
+        self.refresh()
         self.status_line.setText(status)
 
-    def _populate_assets(self, selected=None):
-        self.asset_list.clear()
-        for asset_id, entry in sorted(self._assets["assets"].items()):
-            kind = "Sprite" if entry["kind"] == "sprite" else "Sound"
-            item = QListWidgetItem(f"{asset_id}  [{kind}]")
-            item.setData(Qt.ItemDataRole.UserRole, asset_id)
-            self.asset_list.addItem(item)
-            if selected == asset_id:
-                self.asset_list.setCurrentItem(item)
+    # --- 表示 ---
 
-    def _scene(self):
-        return next((scene for scene in self.scenes if scene["scriptId"] == self.active_id), None)
+    @property
+    def rows(self):
+        return self.document.rows(self.active_id)
 
-    def _populate_scenes(self, selected):
+    def refresh(self, rows=None, *, form=True):
+        """編集中の内容に合わせて、画面全体を直す。rows は選ぶ行で、省くと今の選択を保つ。"""
+        document = self.document
+        if document.entry(self.active_id) is None:
+            self.active_id = first_script(document.scripts, document.shared["events"])
+        # 文字を入力している間は、素材のファイルを調べ直さない
+        assets_changed = form or self.library.shared is not document.shared
+        if assets_changed:
+            self.library = AssetLibrary(self.store.root, document.shared)
+        self.checker = Checker((entry["script"] for entry in document.scripts), document.shared, self.library.animations)
+        self._problems = self.checker.problems()
+        self._show_scripts()
+        if assets_changed:
+            self._show_assets()
+        chosen = self.table.chosen() if rows is None else rows
+        found = {}
+        for item in self._problems:
+            if item.script == self.active_id:
+                found.setdefault(item.row, []).append(item)
         self._syncing = True
-        self.scene_list.clear()
-        current = first = None
-        root = self.scene_list.invisibleRootItem()
-        folders = {"": root}
-        for scene in self.scenes:
-            folder = scene.get("folder", "")
-            parent = root
-            path = ""
-            for component in folder.split("/") if folder else ():
-                path = f"{path}/{component}" if path else component
-                if path not in folders:
-                    group = QTreeWidgetItem(parent, [component])
-                    group.setData(0, _FOLDER_ROLE, path)
-                    folders[path] = group
-                parent = folders[path]
-            item = QTreeWidgetItem(parent, [scene["name"]])
-            item.setData(0, Qt.ItemDataRole.UserRole, scene["scriptId"])
-            item.setData(0, _FOLDER_ROLE, folder)
-            item.setToolTip(0, scene["scriptId"])
-            item.setCheckState(0, Qt.CheckState.Checked if scene["deploy"] else Qt.CheckState.Unchecked)
-            if first is None:
-                first = item
-            if scene["scriptId"] == selected:
-                current = item
-        current = current or first
-        self.scene_list.expandAll()
-        self.scene_list.setCurrentItem(current)
+        self.table.script.show(self.rows, found, self.names, document.shared["effects"])
+        chosen = chosen or ([0] if self.rows else [])
+        if chosen != self.table.chosen():
+            self.table.choose(chosen)
         self._syncing = False
-        self._activate(current, None)
+        if form:
+            self._build_form()
+        elif self._form is not None:
+            self._form.show_problems(found.get(self._form_row, []))
+        self._show_state()
 
-    def _activate(self, current, previous):
-        if self._syncing:
-            return
-        try:
-            self._flush()
-        except ValueError as error:
-            self.status_line.setText(str(error))
-            self._syncing = True
-            self.scene_list.setCurrentItem(previous)
-            self._syncing = False
-            return
-        self.active_id = current.data(0, Qt.ItemDataRole.UserRole) if current else None
-        scene = self._scene()
-        self.script_settings.setEnabled(scene is not None)
-        self.script_remove.setEnabled(scene is not None)
-        self._refresh(scene["original"]["commands"] if scene else [])
+    def _show_state(self):
+        document, chosen = self.document, bool(self.table.chosen())
+        self.row_buttons[self.undo].setEnabled(document.can_undo)
+        self.row_buttons[self.redo].setEnabled(document.can_redo)
+        self.row_buttons[self.add_row].setEnabled(self.active_id is not None)
+        for button in list(self.row_buttons.values())[1:5]:
+            button.setEnabled(chosen)
+        self.save_button.setEnabled(document.dirty)
+        self.play_button.setEnabled(self.active_id is not None)
+        for action in (self.script_settings, self.remove_script):
+            self.script_buttons[action].setEnabled(self.active_id is not None)
+        self.setWindowModified(document.dirty)
+        count = len(self._problems)
+        self.problem_line.setText(f"問題 {count} 件" if count else "問題なし")
+        self.problem_line.setStyleSheet(f"color: {colors()['error']}; font-weight: bold;" if count else "")
+        self.problem_line.setEnabled(bool(count))
+        row = chosen and self.table.chosen()[0]
+        problem = next((item for item in self._problems if chosen and item.script == self.active_id and item.row == row), None)
+        self.status_line.setText(f"{row + 1} 行目: {problem.message}" if problem else "未保存の変更があります" if document.dirty else "")
 
-    def _deploy_changed(self, item, column):
-        if self._syncing or self.locked:
-            return
-        script_id = item.data(column, Qt.ItemDataRole.UserRole)
-        if script_id is None:
-            return
-        scene = next(scene for scene in self.scenes if scene["scriptId"] == script_id)
-        scene["deploy"] = item.checkState(column) == Qt.CheckState.Checked
-        self._mark_dirty()
-        if not scene["deploy"]:
-            from .project import script_references
-            callers = [other["name"] for other in self.scenes if other["deploy"] and any(
-                ref["targetScriptId"] == scene["scriptId"] for ref in script_references(other["original"]))]
-            if callers:
-                self.status_line.setText("配布対象外への参照: " + "、".join(callers))
-
-    def _release_form(self):
-        self._row = self._fields = self._command = self._apply = None
-        self.field_dirty = False
-        while self.properties.count():
-            widget = self.properties.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()
-                widget.deleteLater()
-
-    def _refresh(self, commands=None, node=None):
-        self._release_form()
+    def _show_scripts(self):
         self._syncing = True
-        if commands is None:
-            self.model.rebuild()
-        else:
-            self.model.show_commands(commands)
+        tree, document = self.script_list, self.document
+        tree.clear()
+        bad = {item.script for item in self._problems}
+        scripts = [entry["script"] for entry in document.scripts]
+        groups = {role: [] for role in ROLES}
+        for entry in document.scripts:
+            groups[script_role(entry["scriptId"], scripts, document.shared["events"])].append(entry)
+        for role, entries in groups.items():
+            if not entries:
+                continue
+            group = QTreeWidgetItem(tree, [ROLES[role]])
+            group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            group.setForeground(0, tree.palette().placeholderText())
+            for entry in entries:
+                item = QTreeWidgetItem(group, [entry["scriptId"]])
+                item.setData(0, ITEM, entry["scriptId"])
+                item.setCheckState(0, Qt.CheckState.Checked if entry["deploy"] else Qt.CheckState.Unchecked)
+                if entry["scriptId"] in bad:
+                    item.setForeground(0, QColor(colors()["error"]))
+                    item.setToolTip(0, "問題のある行があります")
+                if entry["scriptId"] == self.active_id:
+                    tree.setCurrentItem(item)
+        tree.expandAll()
         self._syncing = False
-        for index, row in enumerate(self.model.rows):
-            if row.owner is not None and (node is None or row.node is node):
-                self.table.setCurrentIndex(self.model.index(index, 0))
-                return
 
-    def _select_row(self, current, previous):
-        if self._syncing:
+    def _script_selected(self, item, _):
+        script_id = item.data(0, ITEM) if item is not None else None
+        if self._syncing or script_id is None or script_id == self.active_id:
             return
-        requested = self.model.rows[current.row()] if current.isValid() else None
-        try:
-            self._flush()
-        except ValueError as error:
-            self.status_line.setText(str(error))
-            self._syncing = True
-            self.table.setCurrentIndex(previous)
-            self._syncing = False
-            return
-        self._release_form()
-        if requested is not None:
-            index = next((i for i, row in enumerate(self.model.rows)
-                          if row.node is requested.node and row.branch == requested.branch), None)
-            if index is None:
-                return
-            row = self.model.rows[index]
-            if not self.table.currentIndex().isValid() or self.table.currentIndex().row() != index:
-                self._syncing = True
-                self.table.setCurrentIndex(self.model.index(index, 0))
-                self._syncing = False
-            self._row = row
-            if row.owner is not None:
-                self._command = QComboBox()
-                commands = LEGACY_COMMANDS if self._scene()["original"]["formatVersion"] == 1 else COMMANDS
-                for key in commands:
-                    self._command.addItem(self.model.labels.get(key, key), key)
-                self._command.setCurrentIndex(self._command.findData(row.node["command"]))
-                self.properties.addWidget(self._command)
-                self._command.currentIndexChanged.connect(self._command_changed)
-                self._build_fields()
+        self.open_script(script_id)
 
-    def _command_changed(self):
-        self._build_fields()
-        self._field_changed()
+    def open_script(self, script_id, row=0):
+        self.active_id = script_id
+        # 一覧の部品の処理中に、一覧を作り直さない
+        QTimer.singleShot(0, self, lambda: self.refresh([row]))
 
-    def _build_fields(self):
-        if self._fields is not None:
-            self.properties.removeWidget(self._fields)
-            self._fields.hide()
-            self._fields.deleteLater()
-        command = self._command.currentData()
-        assets = self._assets["assets"]
-        sprite_kind = "audio" if command == "PlayAudio" else "sprite"
-        scene = self._scene()
-        variables = set()
-        for item in self.scenes:
-            variables.update(item["original"].get("sceneVariables", {}))
-        for name in ("localVariables", "parameters", "returns", "gameOutputs"):
-            variables.update(scene["original"].get(name, {}))
-        options = {"assetId": [name for name, asset in assets.items() if asset["kind"] == sprite_kind],
-                   "targetScriptId": [scene["scriptId"] for scene in self.scenes], "name": sorted(variables),
-                   "instanceName": sorted({node.node["instanceName"] for node in self.model.rows
-                                           if node.owner is not None and "instanceName" in node.node})}
-        fields = tuple(field for field in _COMMAND_DEFINITIONS[command].fields if field.name not in _CHILDREN)
-        existing = self._row.node if self._row.node["command"] == command else {}
-        self._fields = Fields(fields, existing, options, labels=self.model.argument_labels)
-        self._fields.changed.connect(self._field_changed)
-        self.properties.insertWidget(1, self._fields)
-        if self._apply is None:
-            self._apply = QPushButton("行に反映")
-            self._apply.clicked.connect(self._apply_row)
-            self.properties.addWidget(self._apply)
+    def _deploy_changed(self, item, _):
+        if self._syncing or item.data(0, ITEM) is None:
+            return
+        script_id, checked = item.data(0, ITEM), item.checkState(0) == Qt.CheckState.Checked
+        self.document.set_deploy(script_id, checked)
+        QTimer.singleShot(0, self, self.refresh)
 
-    def _apply_row(self):
-        node = self._row.node if self._row is not None else None
-        if self._ready() and node is not None:
-            self._refresh(node=node)
+    def _selection_changed(self):
+        if not self._syncing:
+            self._build_form()
+            self._show_state()
 
-    def _field_changed(self):
-        self.field_dirty = True
-        self.status_line.setText("未保存の変更があります")
+    def _build_form(self):
+        """選んだ行の入力欄を作る。作り直す前に使っていた欄があれば、そこへ戻る。"""
+        chosen = self.table.chosen()
+        self._form = None
+        self._form_row = chosen[0] if len(chosen) == 1 else None
+        if self._form_row is None:
+            text = f"{len(chosen)} 行を選んでいます" if chosen else "「命令を追加」で始めてください" if self.active_id else "スクリプトを追加してください"
+            self.scroll.setWidget(QLabel(text, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True))
+            return
+        row = self.rows[self._form_row]
+        self._form = RowForm(row, self.names, self._choices)
+        self._form.show_problems([item for item in self._problems if item.script == self.active_id and item.row == self._form_row])
+        self._form.changed.connect(self._field_changed)
+        self._form.replace_requested.connect(self.replace_command)
+        self.scroll.setWidget(self._form)
 
-    def _input(self):
-        """選択中の行に、入力欄の値を当てはめた命令。"""
-        node = self._row.node
-        command = self._command.currentData()
-        fields = self._fields.values()
-        if node["command"] == command:
-            fields.update({key: value for key, value in node.items() if key in _CHILDREN})
-        if "label" in node:
-            fields["label"] = node["label"]
-        return {"command": command, **fields}
+    def _choices(self, kind, parameter, row):
+        """選択式の入力欄の候補。"""
+        shared = self.document.shared
+        match kind:
+            case "asset":
+                names = sorted(name for name, item in shared["assets"].items() if item["kind"] in parameter.kinds)
+            case "effect":
+                return [(name, item["name"]) for name, item in shared["effects"].items()]
+            case "script":
+                names = [entry["scriptId"] for entry in self.document.scripts]
+            case "label":
+                names = list(dict.fromkeys(item["label"] for item in self.rows if item.get("label")))
+            case "instance":
+                # 同じスクリプトで追加するものを先に示す
+                own = [item["parameters"].get("instance") for item in self.rows if item["command"] == "AddSprite"]
+                names = list(dict.fromkeys([name for name in own if name in self.checker.sources] + sorted(self.checker.sources)))
+                names = [name for name in names if name]
+            case "animation":
+                names = self.checker.instance_animations(row["parameters"].get("instance", "")) or []
+        return [(name, name) for name in names]
 
-    def _flush(self):
-        if not self.field_dirty or self._fields is None:
-            return
-        node = self._row.node
-        new = self._input()
-        structural = new["command"] != node["command"] or any(new.get(key) != node.get(key) for key in ("cases", "choices"))
-        if new != node:
-            node.clear()
-            node.update(new)
-            self._mark_dirty()
-            if structural:
-                self._syncing = True
-                self.model.rebuild()
-                self._syncing = False
-            else:
-                self.model.layoutChanged.emit()
-        self.field_dirty = False
+    # --- 行の編集 ---
 
-    def _ready(self):
-        if self.locked:
-            return False
-        try:
-            self._flush()
-            return True
-        except ValueError as error:
-            self.status_line.setText(str(error))
-            return False
+    def _field_changed(self, changes, rebuild):
+        index = self._form_row
+        self.document.set_parameters(self.active_id, index, changes, key=("field", self.active_id, index, *changes))
+        self.refresh(form=rebuild)
+        if rebuild:
+            self._form.focus(next(iter(changes)))
 
-    def new_scene(self):
-        if not self._ready():
-            return
-        name, accepted = QInputDialog.getText(self, "スクリプト追加", "一意のスクリプト ID")
-        if not accepted:
-            return
-        name = name.strip()
-        if not name or any(scene["scriptId"] == name for scene in self.scenes):
-            self.status_line.setText("重複しないスクリプト ID を指定してください")
-            return
-        selected = self.scene_list.currentItem()
-        folder = selected.data(0, _FOLDER_ROLE) if selected is not None else ""
-        self.scenes.append({"scriptId": name, "name": name, "folder": folder, "deploy": True,
-                            "original": {"formatVersion": SCENE_VERSION, "scriptId": name, "commands": []}})
-        self._mark_dirty()
-        self._populate_scenes(name)
+    def _label_edited(self, index, text):
+        self.document.set_label(self.active_id, index, text)
+        QTimer.singleShot(0, self, self.refresh)
 
-    def scene_settings(self):
-        if not self._ready() or not (scene := self._scene()):
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("スクリプト設定")
-        layout = QVBoxLayout(dialog)
-        name = QLineEdit(scene["name"])
-        name.setPlaceholderText("一覧の表示名")
-        layout.addWidget(QLabel("表示名"))
-        layout.addWidget(name)
-        layout.addWidget(QLabel("分類（例：第1章/街）"))
-        folder = QLineEdit(scene.get("folder", ""))
-        folder.setPlaceholderText("未設定の場合はルートに表示")
-        layout.addWidget(folder)
-        fields = (Field("viewportPivot", "pivot", False), Field("sceneVariables", "variables", False), Field("localVariables", "variables", False),
-                  Field("parameters", "inputs", False), Field("returns", "outputs", False),
-                  Field("gameInputs", "inputs", False), Field("gameOutputs", "outputs", False))
-        config = Fields(fields, scene["original"])
-        layout.addWidget(config)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        try:
-            values = config.values()
-            category = script_folder(folder.text())
-            if not name.text().strip():
-                raise ValueError("表示名を入力してください。")
-        except ValueError as error:
-            self.status_line.setText(str(error))
-            return
-        scene["name"] = name.text().strip()
-        scene["folder"] = category
-        for field in fields:
-            scene["original"].pop(field.name, None)
-        scene["original"].update(values)
-        self._mark_dirty()
-        self._populate_scenes(scene["scriptId"])
+    def _memo_edited(self, index, text):
+        self.document.set_row(self.active_id, index, {**self.rows[index], "memo": text})
+        QTimer.singleShot(0, self, self.refresh)
 
-    def remove_scene(self):
-        if not self._ready() or not (scene := self._scene()):
-            return
-        answer = QMessageBox.question(
-            self, "スクリプト削除", f"「{scene['name']}」を削除しますか？ 保存すると削除が確定します。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.scenes.remove(scene)
-            self._mark_dirty()
-            self._populate_scenes(None)
-
-    def add_asset(self):
-        if not self._ready():
-            return
-        producer, accepted = QInputDialog.getItem(self, "アセット追加", "制作ツール", list(PRODUCERS), editable=False)
-        if not accepted:
-            return
-        formats = {"SpriteMaster": "スプライト (*.json)", "RetroSoundMaster": "音声 (*.wav *.ogg)",
-                   "RetroMusicMaster": "音声 (*.wav *.ogg)"}
-        source, _ = FileDialog.getOpenFileName(self, "アセットの出力ファイルを選択", "", formats[producer])
-        if not source:
-            return
-        path = Path(source)
-        asset_id, accepted = QInputDialog.getText(self, "アセット追加", "アセット識別名", text=path.stem)
-        if accepted:
-            self._edit_asset(asset_id.strip(), producer=producer, source=path)
-
-    def remove_asset(self):
-        if not self._ready() or not (selected := self.asset_list.currentItem()):
-            return
-        asset_id = selected.data(Qt.ItemDataRole.UserRole)
-        answer = QMessageBox.question(
-            self, "アセット削除", f"「{asset_id}」の登録を削除しますか？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self._edit_asset(asset_id)
-
-    def _edit_asset(self, asset_id, *, producer=None, source=None):
-        try:
-            result = self.store.edit_editor_asset(self.editor_id, self.revision, asset_id,
-                                                  producer=producer, source=source, scenes=self.scenes)
-            self.revision = result["revision"]
-            self._snapshot = self.store.inspect()
-            self._assets = self._snapshot["assets"]
-            self._populate_assets(asset_id if source else None)
-            if self._row is not None and self._row.owner is not None:
-                self._build_fields()
-            # 登録の変更で版が変わるため、未保存の変更があれば新しい版で控え直す。
-            if self.backup_interval:
-                self.backup()
-            message = "アセットを追加しました" if source else "アセットの登録を削除しました"
-            self.status_line.setText(message + ("（スクリプトに未保存の変更があります）" if self.dirty else ""))
-        except (OSError, ValueError, sqlite3.Error) as error:
-            self.status_line.setText(str(error))
+    def _pick_command(self, title):
+        picker = CommandPicker(self.names, self, title)
+        return picker.command if picker.exec() else None
 
     def add_row(self):
-        if not self._ready() or not (scene := self._scene()):
+        if self.active_id is not None and (command := self._pick_command("命令を追加")):
+            self._insert([{"command": command, "parameters": {}}])
+            if self._form is not None and self._form.controls:
+                self._form.focus(next(iter(self._form.controls)))
+
+    def _insert(self, rows):
+        chosen = self.table.chosen()
+        index = chosen[-1] + 1 if chosen else len(self.rows)
+        self.document.insert_rows(self.active_id, index, rows)
+        self.refresh(list(range(index, index + len(rows))))
+
+    def replace_command(self):
+        command, index = self._pick_command("別の命令に変える"), self._form_row
+        if not command or command == self.rows[index]["command"]:
             return
-        row = self._row
-        if row is not None and row.owner is None:
-            owner = row.node.setdefault(row.branch, [])
-            index = len(owner)
-        elif row is not None:
-            owner = row.owner
-            index = next(i for i, item in enumerate(owner) if item is row.node) + 1
+        row, new = self.rows[index], COMMANDS[command]
+        old = COMMANDS.get(row["command"])
+        # 同じ名前と型の値は引き継ぐ
+        kept = {name: item for name, item in row["parameters"].items() if (target := new.parameter(name)) and old
+                and (source := old.parameter(name)) and (source.type, source.kinds) == (target.type, target.kinds)}
+        self.document.set_row(self.active_id, index, {**row, "command": command, "parameters": kept})
+        self.refresh()
+
+    def remove_rows(self):
+        if chosen := self.table.chosen():
+            self.document.remove_rows(self.active_id, chosen)
+            self.refresh([min(chosen[0], len(self.rows) - 1)] if self.rows else [])
+
+    def move_rows(self, offset):
+        chosen = self.table.chosen()
+        moved = self.document.move_rows(self.active_id, chosen, offset) if chosen else chosen
+        if moved != chosen:
+            self.refresh(moved)
+
+    def copy_rows(self):
+        if chosen := self.table.chosen():
+            rows = [self.rows[index] for index in chosen]
+            QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "rows": rows}, ensure_ascii=False, indent="\t"))
+            self.status_line.setText(f"{len(rows)} 行をコピーしました")
+
+    def paste_rows(self):
+        if self.active_id is None:
+            return
+        try:
+            data = json.loads(QApplication.clipboard().text())
+            if data["type"] != "EventScriptRows" or not data["rows"]:
+                raise ValueError
+            rows = [check_row(row) for row in data["rows"]]
+        except (ValueError, KeyError, TypeError):
+            self.status_line.setText("貼り付けられる行がありません。行を選んで「コピー」してください")
+            return
+        self._insert(rows)
+
+    def undo(self):
+        self._travel(self.document.undo)
+
+    def redo(self):
+        self._travel(self.document.redo)
+
+    def _travel(self, action):
+        """変わった行を選び、何が戻ったか分かるようにする。"""
+        before = {entry["scriptId"]: entry for entry in self.document.scripts}
+        if not action():
+            return
+        changed = next((entry for entry in self.document.scripts if before.get(entry["scriptId"]) is not entry), None)
+        rows = None
+        if changed is not None:
+            old = before.get(changed["scriptId"], {"script": {"rows": []}})["script"]["rows"]
+            new = changed["script"]["rows"]
+            if old is not new:
+                self.active_id = changed["scriptId"]
+                first = next((index for index, pair in enumerate(zip(old, new)) if pair[0] != pair[1]), min(len(old), len(new)))
+                rows = [max(0, min(first, len(new) - 1))]
+        self.refresh(rows)
+
+    def next_problem(self):
+        """今の行より後の、最初の問題へ移る。"""
+        if not self._problems:
+            return
+        order = [entry["scriptId"] for entry in self.document.scripts]
+        places = sorted({(order.index(item.script), item.row) for item in self._problems})
+        chosen = self.table.chosen()
+        here = order.index(self.active_id), chosen[-1] if chosen else -1
+        script, row = next((place for place in places if place > here), places[0])
+        self.active_id = order[script]
+        self.refresh([row])
+
+    # --- スクリプトの編集 ---
+
+    def new_script(self):
+        dialog = ScriptSettings(self, self.document)
+        if dialog.exec():
+            self.active_id = dialog.script_id
+            self.refresh([])
+
+    def script_settings(self):
+        if self.active_id is None:
+            return
+        dialog = ScriptSettings(self, self.document, self.active_id)
+        if dialog.exec():
+            self.active_id = dialog.script_id
+            self.refresh()
+
+    def remove_script(self):
+        if self.active_id is not None and confirm(self, "スクリプトの削除", f"「{self.active_id}」を削除しますか？"):
+            self.document.remove_script(self.active_id)
+            self.active_id = None
+            self.refresh([0])
+
+    # --- 素材の編集 ---
+
+    def _asset(self):
+        item = self.asset_list.currentItem()
+        return item.data(ITEM) if item is not None else None
+
+    def _show_assets(self, selected=None):
+        selected = selected or self._asset()
+        kinds = TABS[self.tabs.currentIndex()][1]
+        self.asset_list.blockSignals(True)
+        self.asset_list.clear()
+        for asset_id, entry in sorted(self.document.shared["assets"].items()):
+            if entry["kind"] not in kinds:
+                continue
+            item = QListWidgetItem(asset_id + ("　［パーティクル］" if entry["kind"] == "particle" else ""))
+            item.setData(ITEM, asset_id)
+            problem = self.library.problem(asset_id)
+            item.setToolTip(problem or entry["path"])
+            if problem:
+                item.setForeground(QColor(colors()["error"]))
+            self.asset_list.addItem(item)
+            if asset_id == selected:
+                self.asset_list.setCurrentItem(item)
+        if self.asset_list.currentItem() is None:
+            self.asset_list.setCurrentRow(0)
+        self.asset_list.blockSignals(False)
+        self._show_asset()
+
+    def _show_asset(self):
+        """選んだ素材の画像か、試聴のボタンを示す。"""
+        asset_id, sound = self._asset(), self.tabs.currentIndex() > 0
+        entry = self.document.shared["assets"].get(asset_id)
+        shown = asset_id, tuple(entry.values()) if entry else None, tuple(self.document.shared["roots"].values()), sound
+        for action in (self.asset_settings, self.remove_asset):
+            self.asset_buttons[action].setEnabled(entry is not None)
+        if shown == getattr(self, "_shown_asset", None):
+            return
+        self._shown_asset = shown
+        self.stop_listening()
+        self.picture.setVisible(not sound)
+        self.listen_button.setVisible(sound)
+        self.listen_button.setEnabled(entry is not None)
+        self.picture.clear()
+        if sound or entry is None:
+            return
+        if entry["kind"] == "particle":
+            self.picture.setText("パーティクルの表示には、まだ対応していません")
+            return
+        try:
+            self.picture.setPixmap(QPixmap.fromImage(CompositeSprite(self.library.file(asset_id)).thumbnail(THUMBNAIL)))
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            self.picture.setText(str(error))
+
+    def listen(self):
+        if self._listening:
+            self.stop_listening()
+            return
+        asset_id = self._asset()
+        try:
+            path = self.library.file(asset_id)
+        except (AssetError, OSError) as error:
+            self.status_line.setText(str(error))
+            return
+        loop = self.document.shared["assets"][asset_id]["kind"] == "bgm"
+        self._listening = True
+        self.listen_button.setText("■ 停止")
+
+        def failed(text):
+            self.stop_listening()
+            self.status_line.setText(f"再生できません: {text}")
+        self.audio.start("listen", path, {"loop": loop, "volume": 1, "gain": 1}, self.stop_listening, failed)
+
+    def stop_listening(self):
+        if self._listening:
+            self._listening = False
+            self.audio.stop("listen")
+            self.listen_button.setText("▶ 試聴")
+
+    def add_asset(self):
+        kind = TABS[self.tabs.currentIndex()][1][0]
+        if not self.document.shared["roots"][ROOTS[kind]] and not self.edit_roots():
+            return
+        try:
+            dialog = AssetPicker(self, self.document, self.store.root, ROOTS[kind], kind)
+        except AssetError as error:
+            self.status_line.setText(str(error))
+            return
+        if dialog.exec():
+            self.refresh()
+            self._show_assets(dialog.asset_id)
+
+    def asset_settings(self):
+        if (asset_id := self._asset()) is None:
+            return
+        dialog = AssetSettings(self, self.document, self.store.root, asset_id)
+        if dialog.exec():
+            self.refresh()
+            kind = self.document.shared["assets"][dialog.asset_id]["kind"]
+            self.tabs.setCurrentIndex(next(index for index, (_, kinds) in enumerate(TABS) if kind in kinds))
+            self._show_assets(dialog.asset_id)
+
+    def remove_asset(self):
+        asset_id = self._asset()
+        if asset_id is None or not confirm(self, "素材の登録の削除", f"「{asset_id}」の登録を削除しますか？ 素材のファイルは消しません。"):
+            return
+        try:
+            self.document.remove_asset(asset_id)
+        except ValueError as error:
+            self.status_line.setText(str(error))
         else:
-            owner = scene["original"]["commands"]
-            index = len(owner)
-        node = {"command": "ShowMessage", "text": ""}
-        owner.insert(index, node)
-        self._mark_dirty()
-        self._refresh(node=node)
+            self.refresh()
 
-    def remove_row(self):
-        if self._ready() and self._row is not None and (owner := self._row.owner) is not None:
-            owner[:] = [item for item in owner if item is not self._row.node]
-            self._mark_dirty()
-            self._refresh()
+    # --- 共有データの画面 ---
 
-    def move_row(self, offset):
-        if self._ready() and self._row is not None and (owner := self._row.owner) is not None:
-            node = self._row.node
-            index = next(i for i, item in enumerate(owner) if item is node)
-            other = index + offset
-            if 0 <= other < len(owner):
-                owner[index], owner[other] = owner[other], owner[index]
-                self._mark_dirty()
-                self._refresh(node=node)
+    def edit_effects(self):
+        EffectEditor(self, self.document, self._snapshot["resolution"]).exec()
+        self.refresh()
 
-    def fold_row(self):
-        if self._ready() and self._row is not None and self._row.owner is not None:
-            node = self._row.node
-            self.model.folded.symmetric_difference_update({id(node)})
-            self._refresh(node=node)
+    def edit_roots(self):
+        changed = RootSettings(self, self.document, self.store.root).exec() == QDialog.DialogCode.Accepted
+        if changed:
+            self.refresh()
+        return changed
+
+    def edit_names(self):
+        def save(names):
+            old = self._snapshot["textConversion"]
+            reference = save_names(self.store.root, old, names)
+            if reference != old:
+                self.store.describe(textConversion=reference)
+                self._snapshot["textConversion"] = reference
+        dialog = NameEditor(self, self.names, save)
+        if dialog.exec():
+            self.names = dialog.names
+            self.refresh()
+            self.status_line.setText("命令の名前を保存しました")
+
+    # --- 保存、再生、デプロイ ---
 
     def save(self):
-        if not self._ready() or not self._loaded:
+        if self.locked or not self._loaded:
             return False
         if not self.dirty:
             return True
         try:
-            result = self.store.save_editor(self.editor_id, self.revision, self.scenes)
+            result = self.store.save_editor(self.editor_id, self.revision, self.document.scripts, self.document.shared)
         except (OSError, ValueError, sqlite3.Error) as error:
             self.status_line.setText(f"保存できません: {error}")
             return False
         self.revision = result["revision"]
-        self.dirty = False
+        self.document.mark_saved()
         self._drop_backup()
-        warnings = result["warnings"]
-        self.status_line.setText("保存しました" if not warnings else "保存しました・警告: " + "、".join(warning["targetScriptId"] for warning in warnings))
+        self._show_state()
+        self.status_line.setText("保存しました" + "".join("　警告: " + item["message"] for item in result["warnings"][:1])
+                                 + (f"（ほか {len(result['warnings']) - 1} 件）" if len(result["warnings"]) > 1 else ""))
         return True
 
     def preview(self, *, start=False):
-        if not self._ready() or self._scene() is None:
+        if self.active_id is None:
             return
+        self.stop_listening()
         if self._preview is not None:
             self._preview.close()
-        snapshot = {**self._snapshot, "scenes": deepcopy(self.scenes)}
-        self._preview = PreviewWindow(self.store, snapshot=snapshot, compiled=self.compile_preview.isChecked())
-        self._preview.scenes.setCurrentIndex(self._preview.scenes.findData(self.active_id))
+        snapshot = {**self._snapshot, "scripts": self.document.scripts, "shared": self.document.shared}
+        self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names)
+        self._preview.scripts.setCurrentIndex(self._preview.scripts.findData(self.active_id))
+        self._preview.failed.connect(self._preview_failed)
+        self._preview.values_changed.connect(self._values_changed)
         show_in_work_area(self._preview, anchor=self)
         if start:
             self._preview.play(self.active_id)
+
+    def _preview_failed(self, script_id, row):
+        if self.document.entry(script_id) is not None and row < len(self.document.rows(script_id)):
+            self.open_script(script_id, row)
+
+    def _values_changed(self, values):
+        self.document.set_shared("previewValues", values, key="previewValues")
+        self._show_state()
 
     def export(self):
         if self.locked:
@@ -900,15 +856,16 @@ class EditorWindow(QWidget):
             return
         try:
             result = deploy(self.store, Path(folder))
-            self.status_line.setText(f"{len(result['scenes'])} 件をデプロイしました（警告 {len(result['warnings'])} 件）")
         except (OSError, ValueError, sqlite3.Error) as error:
-            self.status_line.setText(str(error))
+            self.status_line.setText("デプロイできません: " + str(error).splitlines()[0])
+        else:
+            self.status_line.setText(f"{len(result['scripts'])} 件をデプロイしました（警告 {len(result['warnings'])} 件）")
 
     def closeEvent(self, event):
         if self.locked:
             event.ignore()
             return
-        if self.dirty or self.field_dirty:
+        if self.dirty:
             decision = self._ask_close()
             if decision == "cancel" or decision == "save" and not self.save():
                 event.ignore()
@@ -916,6 +873,7 @@ class EditorWindow(QWidget):
             self._drop_backup()
         self.timer.stop()
         self.keeper.stop()
+        self.stop_listening()
         if self._preview is not None:
             self._preview.close()
         self.store.close_editor(self.editor_id)

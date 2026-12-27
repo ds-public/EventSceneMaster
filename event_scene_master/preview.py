@@ -1,25 +1,22 @@
-"""保存済み・編集中のシーンを再生する PySide6 プレビュー。"""
+"""イベントを再生するプレビュー。ゲームの再生ランタイムとは別の、確認用のエミュレーター。"""
 
-from dataclasses import asdict, dataclass
-import json
-from pathlib import Path
-import random
+from dataclasses import dataclass
 from time import monotonic
 
 from PySide6.QtCore import QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
+from .assets import AssetError, AssetLibrary
 from .preview_audio import QtAudio
-from .deploy import compile_scene
-from .preview_sprites import CompositeSprite, rgba
-from .runtime import EventRuntime
+from .preview_sprites import CompositeSprite
+from .runtime import EventRuntime, PlaybackError
+from .script import rgba
+from .text_conversion import Names
 from .theme import application
-from .timeline import PlaybackError
-from .validation import DocumentKind, dump_document, load_document
 
 
 MESSAGE_CHARACTERS_PER_SECOND = 30
@@ -47,32 +44,69 @@ def show_in_work_area(window, *, anchor=None):
 
 @dataclass
 class _Animation:
-    instance: str | None
+    instance: str
     name: str
     started: float
     duration: float
-    mode: str
-    pause: float
+    loop: bool
+    # 終わった後に見せ続けるフレーム
     held: float | None = None
 
     def frame(self, now):
         if self.held is not None:
             return self.name, self.held
         elapsed = max(0.0, now - self.started)
-        if self.mode == "loop" and self.duration:
+        if self.loop and self.duration:
             elapsed %= self.duration
-        elif self.mode == "random" and self.duration:
-            elapsed %= self.duration + self.pause
-            if elapsed >= self.duration:
-                return None
         return self.name, min(self.duration, elapsed) * 60
+
+
+def screen_region(motion, progress, area):
+    """画面演出が動いた範囲。隠すときは塗る範囲、見せるときは消す範囲になる。"""
+    x, y, width, height = area.getRect()
+    path = QPainterPath()
+
+    def middle(rate):
+        return QRectF(x + width * (1 - rate) / 2, y + height * (1 - rate) / 2, width * rate, height * rate)
+    match motion:
+        case "center":
+            path.addRect(middle(progress))
+        case "edges":
+            path.addRect(area)
+            inside = QPainterPath()
+            inside.addRect(middle(1 - progress))
+            path = path.subtracted(inside)
+        case "left":
+            path.addRect(QRectF(x, y, width * progress, height))
+        case "right":
+            path.addRect(QRectF(x + width * (1 - progress), y, width * progress, height))
+        case "top":
+            path.addRect(QRectF(x, y, width, height * progress))
+        case "bottom":
+            path.addRect(QRectF(x, y + height * (1 - progress), width, height * progress))
+    return path
+
+
+def paint_screen(painter, screen, area):
+    """画面演出の状態（color、motion、direction、progress）を描く。"""
+    color, progress = QColor(*rgba(screen["color"])), screen["progress"]
+    if screen["motion"] == "uniform":
+        color.setAlphaF(color.alphaF() * (progress if screen["direction"] == "hide" else 1 - progress))
+        painter.fillRect(area, color)
+        return
+    path = screen_region(screen["motion"], progress, area)
+    if screen["direction"] == "show":
+        whole = QPainterPath()
+        whole.addRect(area)
+        path = whole.subtracted(path)
+    painter.fillPath(path, color)
 
 
 class PreviewCanvas(QWidget):
     """仮想ピクセルで描画し、ウィンドウでは縦横比を維持する。"""
 
     advance_requested = Signal()
-    choice_requested = Signal(str)
+    choice_requested = Signal(int)
 
     def __init__(self, width, height, parent=None):
         super().__init__(parent)
@@ -88,8 +122,9 @@ class PreviewCanvas(QWidget):
         self._message_started = 0.0
         self._message_ends = []
         self._message_revealed = False
+        self.speaker = ""
         self.choices = []
-        self.fade = None
+        self.screen = None
         self._buttons = []
         tile = QImage(16, 16, QImage.Format.Format_RGB32)
         tile.fill(QColor("#FFFFFF"))
@@ -100,16 +135,21 @@ class PreviewCanvas(QWidget):
         self._tile = tile
 
     def reset(self):
-        self.fade = None
-        self.set_message(None)
+        self.screen = None
+        self.set_prompt(None)
         self.sprites.clear()
         self.animations.clear()
-        self.choices = []
         self._buttons.clear()
         self.now = 0.0
         self.update()
 
-    def set_message(self, text):
+    def set_prompt(self, prompt):
+        """メッセージか選択肢。prompt は speaker、text、choices（選択肢でなければ None）を持つ。"""
+        prompt = prompt or {"speaker": "", "text": None, "choices": None}
+        self.speaker, self.choices = prompt["speaker"], prompt["choices"] or []
+        self._set_message(prompt["text"] if prompt["text"] or not self.choices else None)
+
+    def _set_message(self, text):
         self.message = text
         self._message_started = self.now
         self._message_revealed = False
@@ -167,22 +207,20 @@ class PreviewCanvas(QWidget):
             painter.translate(0, height)
             painter.scale(1, -1)
             # 安定ソートで同じ優先順位のインスタンスを追加順に描画する。
-            layers = sorted(self.sprites.items(), key=lambda item: (item[0] is not None, item[1][1].get("priority", 0)))
-            for name, (sprite, pose) in layers:
-                sprite.paint(painter, pose, self._animation_frames(name),
-                             background_size=self.virtual_size if name is None else None)
+            for name, (sprite, pose) in sorted(self.sprites.items(), key=lambda item: item[1][1]["priority"]):
+                sprite.paint(painter, pose, self._animation_frames(name))
             painter.restore()
             painter.restore()
             self._draw_input(painter, display_width, display_height)
-            if self.fade is not None:
-                self._draw_fade(painter, display_width, display_height)
+            if self.screen is not None:
+                paint_screen(painter, self.screen, QRectF(0, 0, display_width, display_height))
         finally:
             painter.end()
         return frame
 
     def _animation_frames(self, name):
         return [frame for item in self.animations.values()
-                if item.instance == name and (frame := item.frame(self.now)) is not None]
+                if item.instance == name for frame in (item.frame(self.now),)]
 
     def _draw_input(self, painter, width, height):
         self._buttons = []
@@ -194,6 +232,12 @@ class PreviewCanvas(QWidget):
         if self.message is not None:
             box = QRectF(margin, height * .66, width - 2 * margin, height * .34 - margin)
             painter.fillRect(box, QColor(18, 24, 38, 236))
+            if self.speaker:
+                name_width = min(width - 2 * margin, painter.fontMetrics().horizontalAdvance(self.speaker) + 2 * margin)
+                name_height = painter.fontMetrics().height() + 4
+                name_box = QRectF(margin, box.top() - name_height, name_width, name_height)
+                painter.fillRect(name_box, QColor(40, 56, 88, 246))
+                painter.drawText(name_box, Qt.AlignmentFlag.AlignCenter, self.speaker)
             flags = Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignTop
             painter.save()
             painter.setClipRect(box)
@@ -203,41 +247,24 @@ class PreviewCanvas(QWidget):
                            box.bottom() - guide_height - margin / 2, guide_width, guide_height)
             painter.drawText(box.adjusted(margin, margin / 2, -margin, guide.top() - box.bottom() - 2),
                              flags, self.visible_message)
-            if self.message_waiting:
+            if self.message_waiting and not self.choices:
                 painter.fillRect(guide, QColor("#344969"))
                 painter.drawText(guide, Qt.AlignmentFlag.AlignCenter, "Enter")
             painter.restore()
         if self.choices:
-            line = min(max(20, height // 8), (height - margin) / len(self.choices))
-            top = (height - line * len(self.choices)) / 2
+            # 問いかけの文があれば、その上に収める
+            room = height * (.64 if self.message is not None else 1)
+            line = min(max(20, height // 8), (room - margin) / len(self.choices))
+            top = (room - line * len(self.choices)) / 2
             for index, choice in enumerate(self.choices):
                 box = QRectF(width * .15, top + index * line, width * .7, max(1.0, line - 2))
-                self._buttons.append((box, choice["id"]))
+                self._buttons.append((box, index))
                 painter.fillRect(box, QColor(36, 50, 76, 246))
                 painter.save()
                 painter.setClipRect(box)
                 painter.drawText(box.adjusted(margin, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter,
                                  f"{index + 1}. {choice['text']}")
                 painter.restore()
-
-    def _draw_fade(self, painter, width, height):
-        color = QColor(*rgba(self.fade["color"]))
-        if self.fade["mode"] != "dissolve":
-            color.setAlpha(round(color.alpha() * self.fade["opacity"]))
-            painter.fillRect(0, 0, width, height, color)
-            return
-        # 固定の順序行列でピクセルを覆い、同じ時刻の再描画を決定的にする。
-        threshold = round(self.fade["progress"] * 16)
-        if threshold in (0, 16):
-            if threshold:
-                painter.fillRect(0, 0, width, height, color)
-            return
-        mask = QImage(4, 4, QImage.Format.Format_ARGB32_Premultiplied)
-        mask.fill(0)
-        for index, value in enumerate((0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)):
-            if value < threshold:
-                mask.setPixelColor(index % 4, index // 4, color)
-        painter.drawTiledPixmap(0, 0, width, height, QPixmap.fromImage(mask))
 
     def _viewport(self):
         width, height = self.display_size
@@ -268,7 +295,7 @@ class PreviewCanvas(QWidget):
     def keyPressEvent(self, event):
         index = event.key() - Qt.Key.Key_1
         if 0 <= index < min(9, len(self.choices)):
-            self.choice_requested.emit(self.choices[index]["id"])
+            self.choice_requested.emit(index)
         elif not self.choices and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             if not event.isAutoRepeat():
                 self.advance_requested.emit()
@@ -276,30 +303,100 @@ class PreviewCanvas(QWidget):
             super().keyPressEvent(event)
 
 
-class PreviewWindow(QWidget):
-    """工程 7 のエディタからも呼び出せる、独立した再生ウィンドウ。"""
+class ValueTable(QWidget):
+    """ゲームから渡される値の代わりに使う、名前と値の表。"""
 
-    def __init__(self, store, token=None, *, snapshot=None, compiled=False,
-                 audio_factory=QtAudio, clock=monotonic):
+    changed = Signal(dict)
+
+    def __init__(self, values):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("外部の値（台詞の %名前% に入る）"))
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["名前", "値"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        layout.addWidget(self.table)
+        self.notice = QLabel(wordWrap=True)
+        self.notice.setStyleSheet("color: #D9534F;")
+        layout.addWidget(self.notice)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        for text, action in (("追加", self.add), ("削除", self.remove)):
+            button = QPushButton(text)
+            button.clicked.connect(lambda _, run=action: run())
+            buttons.addWidget(button)
+        buttons.addStretch()
+        for pair in values.items():
+            self._append(*pair)
+        self.table.itemChanged.connect(lambda _: self._edited())
+        self._edited(quiet=True)
+
+    def _append(self, name, value):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for column, text in enumerate((name, value)):
+            self.table.setItem(row, column, QTableWidgetItem(text))
+
+    def add(self):
+        names = self.values()
+        number = next(index for index in range(1, len(names) + 2) if f"名前{index}" not in names)
+        self.table.blockSignals(True)
+        self._append(f"名前{number}", "")
+        self.table.blockSignals(False)
+        self.table.editItem(self.table.item(self.table.rowCount() - 1, 0))
+        self._edited()
+
+    def remove(self):
+        if self.table.currentRow() >= 0:
+            self.table.removeRow(self.table.currentRow())
+            self._edited()
+
+    def _pairs(self):
+        # 行を足している途中は、項目がまだない
+        return [tuple(item.text() if item else "" for item in (self.table.item(row, 0), self.table.item(row, 1)))
+                for row in range(self.table.rowCount())]
+
+    def values(self):
+        return {name: value for name, value in self._pairs() if name.strip() and "%" not in name}
+
+    def _edited(self, quiet=False):
+        names = [name for name, _ in self._pairs()]
+        self.notice.setText("名前は、空にせず、% を含めないでください" if any(not name.strip() or "%" in name for name in names) else
+                            "同じ名前があります。下のものを使います" if len(set(names)) < len(names) else "")
+        self.notice.setVisible(bool(self.notice.text()))
+        if not quiet:
+            self.changed.emit(self.values())
+
+
+class PreviewWindow(QWidget):
+    """スクリプトを選んで再生する画面。snapshot を渡すと、保存前の内容を再生する。"""
+
+    # 再生を止めた問題の場所（スクリプトの ID、行）
+    failed = Signal(str, int)
+    values_changed = Signal(dict)
+
+    def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic):
         super().__init__()
         self.store, self.token, self.clock = store, token, clock
+        self.names = names or Names()
         self.engine = None
         self._fixed_snapshot = snapshot
-        self._compiled = compiled
         self._snapshot = snapshot if snapshot is not None else self.store.inspect(token)
+        self._library = None
         self._decoded = {}
         self._issues = []
-        self._random = random.Random(0)
         self.audio = audio_factory(self)
         self.timer = QTimer(self, interval=16)
         self.timer.timeout.connect(self._on_timer)
         self.setWindowTitle("EventSceneMaster プレビュー")
-        self.resize(900, 680)
+        self.resize(1120, 640)
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.scenes = QComboBox()
-        controls.addWidget(self.scenes, 1)
+        self.scripts = QComboBox()
+        controls.addWidget(self.scripts, 1)
         self.play_button = QPushButton("再生")
         self.play_button.clicked.connect(lambda: self.play())
         controls.addWidget(self.play_button)
@@ -314,95 +411,50 @@ class PreviewWindow(QWidget):
         self.canvas = PreviewCanvas(size["width"], size["height"], self)
         self.canvas.advance_requested.connect(self.acknowledge)
         self.canvas.choice_requested.connect(self.choose)
-        layout.addWidget(self.canvas, 1)
-        self.input_form = QFormLayout()
-        layout.addLayout(self.input_form)
-        layout.addWidget(QLabel("再生結果"))
-        self.result_text = QPlainTextEdit(readOnly=True)
-        self.result_text.setMaximumHeight(110)
+        self.values = ValueTable(self._snapshot["shared"]["previewValues"])
+        self.values.changed.connect(self.values_changed)
+        split = QSplitter()
+        split.addWidget(self.canvas)
+        split.addWidget(self.values)
+        split.setStretchFactor(0, 1)
+        split.setSizes([860, 240])
+        layout.addWidget(split, 1)
+        self.result_text = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.result_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.result_text)
-        for item in self._snapshot["scenes"]:
-            self.scenes.addItem(item["name"], item["scriptId"])
-        self.play_button.setEnabled(self.scenes.count() > 0)
-        self.scenes.currentIndexChanged.connect(self._build_inputs)
-        self._build_inputs()
+        events = self._snapshot["shared"]["events"]
+        for entry in sorted(self._snapshot["scripts"], key=lambda item: item["scriptId"] not in events):
+            self.scripts.addItem(entry["scriptId"], entry["scriptId"])
+        self.play_button.setEnabled(self.scripts.count() > 0)
 
-    def _build_inputs(self):
-        while self.input_form.rowCount():
-            self.input_form.removeRow(0)
-        self._inputs = {}
-        scene = next((item for item in self._snapshot["scenes"]
-                      if item["scriptId"] == self.scenes.currentData()), None)
-        if scene is None:
-            return
-        for name, spec in scene["original"].get("gameInputs", {}).items():
-            if spec["type"] == "bool":
-                control = QComboBox()
-                control.addItem("true", True)
-                control.addItem("false", False)
-                default = spec.get("defaultValue", False)
-                control.setCurrentIndex(0 if default else 1)
-            else:
-                control = QLineEdit(str(spec.get("defaultValue", "")))
-                control.setPlaceholderText(spec["type"])
-            self._inputs[name] = spec["type"], control
-            self.input_form.addRow(str(name), control)
-
-    def _test_values(self):
-        values = {}
-        for name, (kind, control) in self._inputs.items():
+    def _sprite(self, asset_id):
+        if asset_id not in self._decoded:
             try:
-                if kind == "bool":
-                    value = control.currentData()
-                else:
-                    text = control.text()
-                    value = {"int": int, "float": float, "string": str}[kind](text)
-            except ValueError as error:
-                raise ValueError(f"{name} の試験入力には {kind} 型を指定してください。") from error
-            values[name] = value
-        return values
-
-    def _sprite(self, asset):
-        path = asset["path"]
-        if path not in self._decoded:
-            try:
-                self._decoded[path] = CompositeSprite(asset)
+                self._decoded[asset_id] = CompositeSprite(self._library.file(asset_id))
+            except AssetError as error:
+                raise PlaybackError(error.code, str(error)) from error
             except (ValueError, KeyError, TypeError, OSError) as error:
-                raise PlaybackError("invalid_sprite", f"複合スプライトを読み込めません: {path}: {error}") from error
-        return self._decoded[path]
-
-    def _duration(self, asset, animation):
-        return self._sprite(asset).duration(animation) if animation is not None else None
+                raise PlaybackError("invalid_sprite", f"素材「{asset_id}」を読み込めません: {error}") from error
+        return self._decoded[asset_id]
 
     def play(self, script_id=None, inputs=None, *, automatic=True):
-        """試験入力で再生する。自動更新を止めて frame に仮想時刻を渡すこともできる。"""
+        """再生する。自動更新を止めて frame に仮想時刻を渡すこともできる。"""
         self.stop()
         self.canvas.reset()
-        self.result_text.clear()
         self._issues = []
         self._decoded.clear()
-        self._random.seed(0)
+        self._show("再生中")
         try:
-            if inputs is None:
-                inputs = self._test_values()
-            script_id = script_id or self.scenes.currentData()
-            snapshot = self._fixed_snapshot
-            if snapshot is None:
-                snapshot = self.store.inspect(self.token)
-            kind = DocumentKind.ORIGINAL
-            if self._compiled:
-                kind = DocumentKind.SCENE
-                snapshot = {**snapshot, "scenes": [
-                    {**scene, "original": load_document(
-                        dump_document(compile_scene(scene["original"]), kind), kind)}
-                    for scene in snapshot["scenes"]
-                ]}
-            self.engine = EventRuntime.from_snapshot(self.store, snapshot, emit=self._event,
-                                                     media_duration=self._duration, document_kind=kind)
-            self.engine.start(script_id, *self.canvas.virtual_size, inputs)
+            snapshot = self._fixed_snapshot or self.store.inspect(self.token)
         except (OSError, ValueError) as error:
-            self.result_text.setPlainText(str(error))
+            self._show(str(error))
             return None
+        self._library = AssetLibrary(self.store.root, snapshot["shared"])
+        self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,
+                                   duration=lambda asset, animation: self._sprite(asset).duration(animation),
+                                   inputs=self.values.values() if inputs is None else inputs)
+        self._first = script_id or self.scripts.currentData()
+        self.engine.start(self._first, *self.canvas.virtual_size)
         self._started = self.clock()
         result = self.frame(0)
         if result is None and automatic:
@@ -421,9 +473,24 @@ class PreviewWindow(QWidget):
         self.canvas.update()
         if result is not None:
             self.timer.stop()
-            self.result_text.setPlainText(json.dumps({**asdict(result), "previewWarnings": self._issues},
-                                                     ensure_ascii=False, indent=2))
+            self._show_result(result)
         return result
+
+    def _show(self, text):
+        self.result_text.setText("\n".join([text, *self._issues]))
+
+    def _show_result(self, result):
+        issue = result.error
+        if issue is None:
+            self._show({"completed": "イベントが終わりました", "cancelled": "停止しました"}[result.status])
+            return
+        place = f"{issue.script} の {issue.row + 1} 行目（{self.names.command(issue.command)}）" if issue.row is not None else ""
+        calls = f"　呼び出し元: {' → '.join(issue.calls)}" if issue.calls else ""
+        events = self._snapshot["shared"]["events"]
+        hint = f"\n「{self._first}」はイベントの起点ではありません。起点から再生すると、続けて実行されます" if events and self._first not in events else ""
+        self._show(f"エラーで止まりました: {issue.message}\n{place}{calls}{hint}")
+        if issue.row is not None:
+            self.failed.emit(issue.script, issue.row)
 
     def acknowledge(self):
         if self.canvas.reveal_message():
@@ -431,8 +498,8 @@ class PreviewWindow(QWidget):
         if self.engine is not None and self.engine.acknowledge():
             self.frame(self.canvas.now)
 
-    def choose(self, choice):
-        if self.engine is not None and self.engine.choose(choice):
+    def choose(self, index):
+        if self.engine is not None and self.engine.choose(index):
             self.frame(self.canvas.now)
 
     def stop(self):
@@ -448,66 +515,55 @@ class PreviewWindow(QWidget):
     def _event(self, event):
         canvas = self.canvas
         match event["type"]:
-            case "background_changed":
-                if event["assetId"] is None:
-                    canvas.sprites.pop(None, None)
-                else:
-                    canvas.sprites[None] = self._sprite(event["asset"]), {}
-                canvas.animations = {key: item for key, item in canvas.animations.items() if item.instance is not None}
             case "sprite_shown":
-                canvas.sprites[event["instanceName"]] = self._sprite(event["asset"]), event["pose"]
+                canvas.sprites[event["instance"]] = self._sprite(event["asset"]), event["pose"]
             case "sprite_updated":
-                canvas.sprites[event["instanceName"]][1].update(event["pose"])
+                canvas.sprites[event["instance"]][1].update(event["pose"])
             case "sprite_removed":
-                name = event["instanceName"]
-                canvas.sprites.pop(name, None)
-                canvas.animations = {key: item for key, item in canvas.animations.items() if item.instance != name}
-            case "fade_changed":
-                canvas.fade = event["fade"]
-            case "message_shown" | "message_cleared":
-                canvas.set_message(event.get("text"))
-                self.next_button.setEnabled(canvas.message is not None)
-            case "choices_shown" | "choices_cleared":
-                canvas.choices = event.get("choices", [])
-            case "operation_started":
-                self._operation_started(event)
-            case "operation_ended":
-                self._operation_ended(event)
+                canvas.sprites.pop(event["instance"], None)
+                canvas.animations = {key: item for key, item in canvas.animations.items() if item.instance != event["instance"]}
+            case "screen":
+                canvas.screen = event["screen"]
+            case "prompt":
+                canvas.set_prompt(event["prompt"])
+                self.next_button.setEnabled(event["prompt"] is not None and event["prompt"]["choices"] is None)
+            case "started":
+                self._started_operation(event)
+            case "volume":
+                self.audio.set_gain(event["id"], event["gain"])
+            case "ended":
+                self._ended_operation(event)
 
-    def _operation_started(self, event):
-        operation_id, data = event["operationId"], event["data"]
-        if event["kind"] == "audio":
+    def _started_operation(self, event):
+        operation_id, data = event["id"], event["data"]
+        if event["kind"] in ("bgm", "se"):
+            engine = self.engine
+
             def finished():
-                self.engine.media_finished(operation_id)
+                engine.media_finished(operation_id)
 
             def failed(description):
-                self._issues.append(f"音声 {data['assetId']}: {description}")
-                self.result_text.setPlainText("\n".join(self._issues))
+                # 音が鳴らなくても、イベントの確認は続けられるようにする
+                self._issues.append(f"音声「{data['asset']}」を再生できません: {description}")
+                self._show("再生中")
                 finished()
             try:
-                self.audio.start(operation_id, data, finished, failed)
-            except OSError as error:
+                self.audio.start(operation_id, self._library.file(data["asset"]), data, finished, failed)
+            except (AssetError, OSError) as error:
                 failed(str(error))
         elif event["kind"] == "animation":
-            sprite = self._sprite(data["asset"])
-            name = data["animationId"]
-            duration = sprite.duration(name)
-            for key, item in tuple(self.canvas.animations.items()):
-                if item.instance == event["target"] and (item.name == name or item.held is not None):
-                    self.canvas.animations.pop(key)
-            self.canvas.animations[operation_id] = _Animation(
-                event["target"], name, event["time"], duration, data["mode"], self._random.uniform(.35, 1.4),
-            )
+            animations = self.canvas.animations
+            for key, item in tuple(animations.items()):
+                if item.instance == data["instance"] and (item.name == data["animation"] or item.held is not None):
+                    del animations[key]
+            animations[operation_id] = _Animation(data["instance"], data["animation"], event["time"], data["length"], data["loop"])
 
-    def _operation_ended(self, event):
-        operation_id = event["operationId"]
-        if event["kind"] == "audio":
-            self.audio.stop(operation_id)
-        elif event["kind"] == "animation":
-            animation = self.canvas.animations.get(operation_id)
-            if animation is not None:
-                frame = animation.frame(event["time"])
-                animation.held = frame[1] if frame is not None else 0
+    def _ended_operation(self, event):
+        if event["kind"] in ("bgm", "se"):
+            self.audio.stop(event["id"])
+        elif event["id"] in self.canvas.animations:
+            animation = self.canvas.animations[event["id"]]
+            animation.held = animation.frame(event["time"])[1]
 
 
 def run_preview(store, token=None):

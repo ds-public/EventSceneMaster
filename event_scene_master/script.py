@@ -1,0 +1,355 @@
+"""スクリプトと共有データの形式、内容の検証、参照の操作。
+
+形式の誤りは ContractError とし、読み込みも保存もしない。内容の問題は problems で一覧にし、保存は妨げない。
+"""
+
+from collections import Counter
+from dataclasses import dataclass
+import json
+import math
+from pathlib import PureWindowsPath
+import re
+
+from .commands import COMMANDS, TWEEN_PROPERTIES, value
+
+SCRIPT_VERSION = 3
+KINDS = ("sprite", "particle", "se", "bgm", "jingle")
+MOTIONS = ("uniform", "center", "edges", "left", "right", "top", "bottom")
+LIMITS = {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 100000, "maxCallDepth": 64}
+_ROW_KEYS = {"command", "parameters", "label", "memo"}
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """問題の種類、位置、説明。row は 0 から数え、行の問題でなければ None。"""
+
+    code: str
+    path: str
+    message: str
+    script: str = ""
+    row: int | None = None
+    parameter: str = ""
+
+
+class ContractError(ValueError):
+    def __init__(self, diagnostics):
+        self.diagnostics = list(diagnostics)
+        super().__init__("\n".join(item.message for item in self.diagnostics))
+
+
+def fail(code, path, message):
+    raise ContractError([Diagnostic(code, path, message)])
+
+
+def number(item):
+    return type(item) in (int, float) and math.isfinite(item)
+
+
+def color(item):
+    return isinstance(item, str) and re.fullmatch(r"#(?:[0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}", item) is not None
+
+
+def rgba(text):
+    """#AARRGGBB か #RRGGBB を (赤, 緑, 青, 不透明度) にする。"""
+    raw = bytes.fromhex(text[1:])
+    return (*raw[1:], raw[0]) if len(raw) == 4 else (*raw, 255)
+
+
+def asset_path(item):
+    """ルートフォルダからの相対パスか。ルートの外は指せない。"""
+    if not isinstance(item, str) or not item.strip() or PureWindowsPath(item).anchor:
+        return False
+    return not re.search(r'[\x00-\x1f:*?"<>|]', item) and ".." not in item.replace("\\", "/").split("/")
+
+
+def read_json(source):
+    """重複したキーと有限でない数値を許さずに読む。"""
+    def pairs(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("キーが重複しています。")
+        return result
+
+    def constant(text):
+        raise ValueError(f"有限の数値が必要です: {text}")
+
+    try:
+        text = source.decode("utf-8") if isinstance(source, bytes) else source
+        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+    except (ValueError, RecursionError) as error:
+        fail("invalid_json", "", f"JSON を読めません: {error}")
+
+
+def write_json(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, indent="\t") + "\n"
+
+
+# --- 形式 ---
+
+def check_script(data):
+    """スクリプトの構造を確かめて返す。命令と項目の内容は problems で調べる。"""
+    if not isinstance(data, dict):
+        fail("invalid_type", "", "スクリプトはオブジェクトで指定してください。")
+    if data.get("type") != "EventScript" or type(data.get("formatVersion")) is not int \
+            or data["formatVersion"] != SCRIPT_VERSION:
+        fail("unsupported_version", "/formatVersion",
+             f"type は EventScript、formatVersion は {SCRIPT_VERSION} が必要です。以前の形式のスクリプトは読めません。")
+    if data.keys() - {"type", "formatVersion", "scriptId", "rows"}:
+        fail("unknown_field", "", "スクリプトに使えない項目があります: "
+             + "、".join(sorted(data.keys() - {"type", "formatVersion", "scriptId", "rows"})))
+    name = data.get("scriptId")
+    if not isinstance(name, str) or not name.strip():
+        fail("invalid_value", "/scriptId", "スクリプトの ID が必要です。")
+    if not isinstance(data.get("rows"), list):
+        fail("invalid_type", "/rows", "rows は配列で指定してください。")
+    for index, row in enumerate(data["rows"]):
+        check_row(row, f"/rows/{index}")
+    return data
+
+
+def check_row(row, path=""):
+    if not isinstance(row, dict) or not isinstance(row.get("command"), str) or not isinstance(row.get("parameters"), dict):
+        fail("invalid_type", path, "行には command（文字列）と parameters（オブジェクト）が必要です。")
+    if row.keys() - _ROW_KEYS:
+        fail("unknown_field", path, "行に使えない項目があります: " + "、".join(sorted(row.keys() - _ROW_KEYS)))
+    if any(not isinstance(row.get(key, ""), str) for key in ("label", "memo")):
+        fail("invalid_type", path, "label と memo は文字列で指定してください。")
+    return row
+
+
+def new_script(script_id):
+    return {"type": "EventScript", "formatVersion": SCRIPT_VERSION, "scriptId": script_id, "rows": []}
+
+
+def new_shared():
+    return {"formatVersion": 1, "settings": {"viewportPivot": {"x": 0.5, "y": 0}, "executionLimits": dict(LIMITS)},
+            "assets": {}, "effects": {}, "previewValues": {}, "events": [], "roots": {"sprites": "", "sounds": ""}}
+
+
+def check_shared(data):
+    """共有データの形式と値を確かめて返す。"""
+    if not isinstance(data, dict) or data.keys() != new_shared().keys() or data["formatVersion"] != 1:
+        fail("invalid_shared", "", "共有データの形式が正しくありません。")
+    settings, pivot = data["settings"], None
+    if isinstance(settings, dict) and settings.keys() == {"viewportPivot", "executionLimits"}:
+        pivot, limits = settings["viewportPivot"], settings["executionLimits"]
+        if not isinstance(limits, dict) or limits.keys() != LIMITS.keys() or any(
+                type(item) is not int or item < 1 for item in limits.values()):
+            fail("invalid_shared", "/settings/executionLimits", "実行の上限は正の整数で指定してください。")
+    if not isinstance(pivot, dict) or pivot.keys() != {"x", "y"} or not all(
+            number(item) and 0 <= item <= 1 for item in pivot.values()):
+        fail("invalid_shared", "/settings/viewportPivot", "座標の原点は 0 から 1 で指定してください。")
+    for key in ("assets", "effects", "previewValues", "roots"):
+        if not isinstance(data[key], dict):
+            fail("invalid_shared", "/" + key, f"{key} はオブジェクトで指定してください。")
+    for name, item in data["assets"].items():
+        check_asset(name, item)
+    for name, item in data["effects"].items():
+        check_effect(name, item)
+    if any(not name.strip() or "%" in name or not isinstance(item, str) for name, item in data["previewValues"].items()):
+        fail("invalid_shared", "/previewValues", "外部の値は、空でなく % を含まない名前と、文字列で指定してください。")
+    if data["roots"].keys() != {"sprites", "sounds"} or not all(isinstance(item, str) for item in data["roots"].values()):
+        fail("invalid_shared", "/roots", "素材のルートフォルダには sprites と sounds を指定してください。")
+    if any(PureWindowsPath(item).anchor for item in data["roots"].values()):
+        fail("invalid_shared", "/roots", "素材のルートフォルダは、プロジェクトフォルダからの相対パスで指定してください。")
+    events = data["events"]
+    if not isinstance(events, list) or not all(isinstance(item, str) for item in events) or len(set(events)) != len(events):
+        fail("invalid_shared", "/events", "イベントの起点は、重複しない ID の配列で指定してください。")
+    return data
+
+
+def check_asset(name, item):
+    if not isinstance(name, str) or not name.strip():
+        fail("invalid_asset", "/assets", "素材の ID を入力してください。")
+    if not isinstance(item, dict) or item.keys() != {"kind", "path"} or item["kind"] not in KINDS:
+        fail("invalid_asset", f"/assets/{name}", f"素材「{name}」の種別を指定してください。")
+    if not asset_path(item["path"]):
+        fail("invalid_asset", f"/assets/{name}/path", f"素材「{name}」は、ルートフォルダの中の相対パスで指定してください。")
+    return item
+
+
+def check_effect(name, item):
+    if not isinstance(name, str) or not name.strip():
+        fail("invalid_effect", "/effects", "演出の ID を入力してください。")
+    if not isinstance(item, dict) or item.keys() != {"name", "memo", "color", "motion", "duration"} or not (
+            isinstance(item["name"], str) and item["name"].strip() and isinstance(item["memo"], str)):
+        fail("invalid_effect", f"/effects/{name}", f"演出「{name}」の名前を入力してください。")
+    if not color(item["color"]) or item["motion"] not in MOTIONS or not number(item["duration"]) or not 0 <= item["duration"] <= 600:
+        fail("invalid_effect", f"/effects/{name}", f"演出「{name}」の色、動き、秒数（0～600）を確かめてください。")
+    return item
+
+
+# --- 内容 ---
+
+def _rounded(item, decimals):
+    return abs(item - round(item, decimals)) < 1e-9
+
+
+def _in_range(item, minimum, maximum, decimals):
+    return number(item) and minimum <= item <= maximum and _rounded(item, decimals)
+
+
+class Checker:
+    """すべてのスクリプトを見渡して、行の問題を調べる。
+
+    animations は、素材の ID からアニメーション名の一覧を返す関数。読めない素材では None を返す。
+    """
+
+    def __init__(self, scripts, shared, animations=lambda asset: None):
+        self.scripts = list(scripts)
+        self.shared = shared
+        self.animations = animations
+        self.ids = {script["scriptId"] for script in self.scripts}
+        self.sources = {}
+        for script in self.scripts:
+            for row in script["rows"]:
+                if row["command"] == "AddSprite" and isinstance(row["parameters"].get("instance"), str):
+                    self.sources.setdefault(row["parameters"]["instance"], set()).add(row["parameters"].get("asset", ""))
+
+    def instance_animations(self, name):
+        """インスタンスに使われる素材のアニメーション。1 つも読めなければ None。"""
+        lists = [found for asset in self.sources.get(name, ())
+                 if isinstance(asset, str) and (found := self.animations(asset)) is not None]
+        return sorted({name for found in lists for name in found}) if lists else None
+
+    def problems(self):
+        return [item for script in self.scripts for item in self.script(script)]
+
+    def script(self, script):
+        labels = Counter(row["label"] for row in script["rows"] if row.get("label"))
+        found = []
+        for index, row in enumerate(script["rows"]):
+            for code, parameter, message in self.row(row, labels):
+                path = f"/rows/{index}" + (f"/parameters/{parameter}" if parameter else "")
+                found.append(Diagnostic(code, path, message, script["scriptId"], index, parameter))
+        return found
+
+    def row(self, row, labels):
+        if labels.get(row.get("label", ""), 0) > 1:
+            yield "duplicate_label", "", f"ラベル「{row['label']}」が重複しています"
+        command = COMMANDS.get(row["command"])
+        if command is None:
+            yield "unknown_command", "", f"知らない命令です: {row['command']}"
+            return
+        for name in row["parameters"]:
+            if command.parameter(name) is None:
+                yield "unknown_parameter", name, f"知らない項目です: {name}"
+        for parameter in command.parameters:
+            item = value(row, parameter)
+            blank = item is None or item == "" or item == []
+            if blank:
+                if parameter.required:
+                    yield "required", parameter.name, "値が決まっていません"
+                continue
+            check = getattr(self, "_" + parameter.type)
+            if (problem := check(item, parameter, row, labels)):
+                yield (*problem[:1], parameter.name, problem[1])
+
+    @staticmethod
+    def _invalid(text):
+        return "invalid_value", text
+
+    def _bool(self, item, parameter, row, labels):
+        return None if type(item) is bool else self._invalid("真偽値で指定してください")
+
+    def _number(self, item, parameter, row, labels):
+        if not _in_range(item, parameter.minimum, parameter.maximum, parameter.decimals):
+            return self._invalid(f"{parameter.minimum:g}～{parameter.maximum:g}（小数 {parameter.decimals} 桁まで）で指定してください")
+        return None
+
+    def _choice(self, item, parameter, row, labels):
+        return None if item in parameter.options else self._invalid(f"使えない値です: {item}")
+
+    def _text(self, item, parameter, row, labels):
+        return None if isinstance(item, str) else self._invalid("文字列で指定してください")
+
+    _longText = _text
+
+    def _newInstance(self, item, parameter, row, labels):
+        return None if isinstance(item, str) and item.strip() == item else self._invalid("前後に空白のない文字列で指定してください")
+
+    def _asset(self, item, parameter, row, labels):
+        asset = self.shared["assets"].get(item) if isinstance(item, str) else None
+        if asset is None:
+            return "unknown_asset", f"素材「{item}」が登録されていません"
+        return None if asset["kind"] in parameter.kinds else ("asset_kind_mismatch", f"素材「{item}」の種別が違います")
+
+    def _effect(self, item, parameter, row, labels):
+        return None if isinstance(item, str) and item in self.shared["effects"] else ("unknown_effect", f"演出「{item}」がありません")
+
+    def _label(self, item, parameter, row, labels):
+        return None if isinstance(item, str) and item in labels else ("unknown_label", f"ラベル「{item}」がありません")
+
+    def _script(self, item, parameter, row, labels):
+        return None if isinstance(item, str) and item in self.ids else ("unknown_script", f"スクリプト「{item}」がありません")
+
+    def _instance(self, item, parameter, row, labels):
+        if isinstance(item, str) and item in self.sources:
+            return None
+        return "unknown_instance", f"インスタンス「{item}」を追加する行がありません"
+
+    def _animation(self, item, parameter, row, labels):
+        names = self.instance_animations(row["parameters"].get("instance", ""))
+        if not isinstance(item, str) or names is not None and item not in names:
+            return "unknown_animation", f"アニメーション「{item}」が素材にありません"
+        return None
+
+    def _tweenValue(self, item, parameter, row, labels):
+        name = row["parameters"].get("property", "position")
+        if name not in TWEEN_PROPERTIES:
+            return None  # 項目の側で示す
+        low, high, decimals, _ = TWEEN_PROPERTIES[name]
+        items = item if name == "position" else [item]
+        if not isinstance(items, list) or len(items) != (2 if name == "position" else 1) or not all(
+                _in_range(part, low, high, decimals) for part in items):
+            return self._invalid(("横と縦の組を、" if name == "position" else "") + f"{low:g}～{high:g}（小数 {decimals} 桁まで）で指定してください")
+        return None
+
+    def _choices(self, item, parameter, row, labels):
+        if not isinstance(item, list) or not all(isinstance(part, dict) and part.keys() == {"text", "label"} for part in item):
+            return self._invalid("text と label の組で指定してください")
+        for part in item:
+            if not isinstance(part["text"], str) or not part["text"].strip():
+                return self._invalid("選択肢の文が空です")
+            if problem := self._label(part["label"], parameter, row, labels):
+                return problem
+        return None
+
+
+# --- 参照 ---
+
+def references(script, kind):
+    """(行, 参照先)。kind は、入力パラメータの型（script、asset、effect など）。"""
+    for index, row in enumerate(script["rows"]):
+        for parameter in getattr(COMMANDS.get(row["command"]), "parameters", ()):
+            item = row["parameters"].get(parameter.name)
+            if parameter.type == kind and isinstance(item, str) and item:
+                yield index, item
+
+
+def rename(script, kind, old, new):
+    """型が kind の入力値のうち、old を new に変える。"""
+    for row in script["rows"]:
+        for parameter in getattr(COMMANDS.get(row["command"]), "parameters", ()):
+            item = row["parameters"].get(parameter.name)
+            if parameter.type == kind and item == old:
+                row["parameters"][parameter.name] = new
+            elif parameter.type == "choices" and kind == "label" and isinstance(item, list):
+                for part in item:
+                    if isinstance(part, dict) and part.get("label") == old:
+                        part["label"] = new
+
+
+def first_script(scripts, events):
+    """最初に選ぶスクリプトの ID。イベントの起点を優先する。"""
+    names = [script["scriptId"] for script in scripts]
+    return next((name for name in names if name in events), names[0] if names else None)
+
+
+def script_role(script_id, scripts, events):
+    """一覧での分類。event（起点）、sub（サブルーチン）、middle（途中）、unused。"""
+    if script_id in events:
+        return "event"
+    used = {row["command"] for script in scripts for row in script["rows"]
+            if row["command"] in ("Jump", "Call") and row["parameters"].get("script") == script_id}
+    return "sub" if "Call" in used else "middle" if used else "unused"

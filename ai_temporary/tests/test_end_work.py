@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from event_scene_master import system_folder, working
-from event_scene_master.original import SceneOriginal
 from event_scene_master.storage import ProjectStore
+from runtime_support import row, script
 
 
 def hooks(name):
@@ -76,17 +76,16 @@ class EndWork(unittest.TestCase):
     def test_unsaved_edits_are_kept(self):
         """確定していない編集があれば、失わないようセッションを残して知らせる。確定すると終えられる。"""
         token = self.start()
-        original = {"formatVersion": 1, "scriptId": "導入", "commands": [{"command": "ShowMessage", "text": "始まり"}]}
-        self.store.put_scene(token, SceneOriginal.from_json(json.dumps(original).encode("utf-8")))
+        self.store.put_script(token, script("導入", row("ShowMessage", text="始まり")))
         command = [str(ROOT / "tools" / "end_work.bat"), "claude", "Stop"]
         # 2 は、AI の応答を続けさせる意味になるため返さない
         self.assertEqual(self.run_hook(command, 20, ROOT).returncode, 1)
         self.assertIn("確定していない編集", self.log()[-1])
-        self.assertEqual(len(self.store.inspect(token)["scenes"]), 1)
+        self.assertEqual(len(self.store.inspect(token)["scripts"]), 1)
         self.store.commit(token)
         self.assertEqual(self.run_hook(command, 20, ROOT).returncode, 0)
         self.assertFalse(self.store.status()["active"])
-        self.assertEqual(len(self.store.inspect()["scenes"]), 1)
+        self.assertEqual(len(self.store.inspect()["scripts"]), 1)
 
     def test_ended_session_is_forgotten(self):
         token = self.start()

@@ -1,22 +1,25 @@
-"""作業セッションと確定済み原本の保存。"""
+"""作業セッションと、確定済みのスクリプトと共有データの保存。"""
 
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import shutil
 import sqlite3
-from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from uuid import uuid4
 
-from .assets import AssetError, discover_bundle, fingerprint, local_file
-from .original import SceneOriginal
-from .process_owner import process_identity
+from .assets import ROOTS, AssetLibrary
 from . import project_file, working
-from .project import asset_references, script_references, validate_project
+from .process_owner import process_identity
+from .script import (
+    Checker, ContractError, check_asset, check_effect, check_script, check_shared, fail, new_shared, read_json,
+    references, write_json,
+)
 from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
-from .validation import ContractError, Diagnostic, DocumentKind, dump_document, load_document
+
+SHARED = "Shared.json"
+# 管理ファイルに置く共有データ
+_IN_PROJECT_FILE = "events", "roots"
 
 
 class ProjectError(ValueError):
@@ -39,30 +42,14 @@ def _write_new(path: Path, text: str) -> None:
         os.fsync(file.fileno())
 
 
-def _move_asset_bundle(source: Path, destination: Path, authorize) -> None:
-    """Windows の一時的な共有競合に限り、同一ボリューム内の移動を再試行する。"""
-    for attempt in range(6):
-        authorize()
-        try:
-            source.rename(destination)
-            return
-        except PermissionError as error:
-            if attempt == 5 or getattr(error, "winerror", None) not in (5, 32, 33):
-                raise
-            sleep(.025 * (attempt + 1))
+def new_entry(script: dict) -> dict:
+    """スクリプトの一覧に加える項目。"""
+    return {"scriptId": script["scriptId"], "fileId": uuid4().hex, "deploy": True, "script": script}
 
 
-def script_folder(value: str) -> str:
-    """一覧の階層を表す論理パスを検証する。"""
-    if not isinstance(value, str):
-        raise ProjectError("invalid_script_folder", "分類には文字列を指定してください。")
-    value = value.strip()
-    if not value:
-        return ""
-    parts = [part.strip() for part in value.split("/")]
-    if any(part in {"", ".", ".."} or any(ord(ch) < 32 or ch == "\\" for ch in part) for part in parts):
-        raise ProjectError("invalid_script_folder", "分類は「章/場面」の形式で指定してください。")
-    return "/".join(parts)
+def users(scripts: list[dict], kind: str, name: str) -> list[str]:
+    """素材か画面演出を使っているスクリプト。"""
+    return [entry["scriptId"] for entry in scripts if any(item == name for _, item in references(entry["script"], kind))]
 
 
 class ProjectStore:
@@ -75,8 +62,6 @@ class ProjectStore:
         # 使用中の画面と作業セッション。開くだけで作品のデータが書き換わらないように分ける。
         self.live = self.editor / "Session.sqlite3"
         self.originals = self.editor / "Originals"
-        self.events = self.root / "EventScenes"
-        self.assets_root = self.events / "EventSceneAssets"
 
     @contextmanager
     def _transaction(self, *, create: bool = False):
@@ -132,26 +117,7 @@ class ProjectStore:
         with self._transaction() as db:
             self._project(db)
             self._authorize(self._session(db), token)
-            self._adopt_text_conversion(db)
             return self._write_project(**changes)
-
-    def _text_conversion(self, project: sqlite3.Row) -> str:
-        """名称変換の表への参照。以前の版で選び、まだ移していないものは ja、使わなければ none。"""
-        try:
-            reference = project_file.read_project(self.root).get("textConversion")
-        except ValueError:
-            # 管理ファイルが壊れていても原本は読めるようにし、共通名で表示する。理由は、保存のときに示す。
-            return "none"
-        return reference or (project["text_conversion"] if "text_conversion" in project.keys() else "none")
-
-    def _adopt_text_conversion(self, db: sqlite3.Connection) -> None:
-        """以前の版がデータベースに保存した選択を、プロジェクト内の表と、管理ファイルの参照に移す。"""
-        project = self._project(db)
-        if "text_conversion" not in project.keys() or project["text_conversion"] == "none":
-            return
-        if self._text_conversion(project) == project["text_conversion"]:
-            self._write_project(textConversion=create_text_conversion(self.root, project["text_conversion"]))
-        db.execute("UPDATE project SET text_conversion = 'none'")
 
     def initialize(self, width: int, height: int, text_conversion: str = "none",
                    name: str = "", memo: str = "") -> dict:
@@ -167,26 +133,12 @@ class ProjectStore:
                 revision TEXT, manifest TEXT NOT NULL)""")
             if db.execute("SELECT 1 FROM project").fetchone():
                 raise ProjectError("project_exists", "プロジェクトは既に存在します。")
-            assets = self.assets_root
-            for folder in (self.originals, assets / "Sprites", assets / "Sounds"):
-                folder.mkdir(parents=True, exist_ok=True)
-            self._initialize_contract(self.events / "EventSceneSettings.json", DocumentKind.SETTINGS,
-                                      {"formatVersion": 1, "viewportPivot": {"x": 0.5, "y": 0}})
-            self._initialize_contract(assets / "EventSceneAssets.json", DocumentKind.ASSETS,
-                                      {"formatVersion": 1, "assets": {}})
+            self.originals.mkdir(parents=True, exist_ok=True)
             db.execute("INSERT INTO project (id, width, height, revision, manifest) "
                        "VALUES (1, ?, ?, NULL, '[]')", (width, height))
-            self._committed_assets(db)
             self._write_project(name=name, memo=memo,
                                 textConversion=create_text_conversion(self.root, text_conversion))
             return {"resolution": {"width": width, "height": height}, "revision": None}
-
-    def _initialize_contract(self, path: Path, kind: DocumentKind, value: dict) -> None:
-        try:
-            _write_new(path, dump_document(value, kind))
-        except FileExistsError:
-            if load_document(path.read_bytes(), kind) != value:
-                raise ProjectError("project_conflict", "既存の設定を上書きできません。", str(path))
 
     def _project(self, db: sqlite3.Connection) -> sqlite3.Row:
         if db.execute("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'project'").fetchone() is None:
@@ -213,43 +165,37 @@ class ProjectStore:
         elif required:
             raise ProjectError("session_required", "作業セッションを開始してください。")
 
-    def _committed(self, project: sqlite3.Row) -> list[dict]:
-        revision = project["revision"]
-        scenes = json.loads(project["manifest"])
-        for scene in scenes:
-            path = self.originals / revision / (scene["fileId"] + ".json")
-            scene["original"] = load_document(path.read_bytes(), DocumentKind.ORIGINAL)
-        return scenes
+    def _project_values(self) -> dict:
+        try:
+            return project_file.read_project(self.root)
+        except ValueError as error:
+            raise ProjectError("project_file_invalid", str(error)) from error
 
-    def _committed_assets(self, db: sqlite3.Connection) -> dict:
-        db.execute("""CREATE TABLE IF NOT EXISTS asset_state (
-            id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)""")
-        row = db.execute("SELECT payload FROM asset_state WHERE id = 1").fetchone()
-        if row is not None:
-            return json.loads(row["payload"])
-        # 工程 2 のプロジェクトは固定パスの一覧から初回のみ移行する。
-        manifest = load_document((self.assets_root / "EventSceneAssets.json").read_bytes(),
-                                 DocumentKind.ASSETS)
-        state = {"manifest": manifest, "records": {}}
-        db.execute("INSERT INTO asset_state VALUES (1, ?)", (_json(state),))
-        return state
+    def _committed(self, db: sqlite3.Connection) -> dict:
+        """確定済みの内容。{"scripts": [...], "shared": {...}}"""
+        project = self._project(db)
+        entries, revision = json.loads(project["manifest"]), project["revision"]
+        folder = self.originals / (revision or "-")
+        if not (folder / SHARED).is_file():
+            # 以前の形式には共有データがない。場面も素材もなければ、空のプロジェクトとして使える。
+            if entries or self._old_assets(db):
+                raise ProjectError("legacy_project", "以前の形式のプロジェクトは開けません。新しいプロジェクトを作ってください。")
+            shared = new_shared()
+        else:
+            shared = {**read_json((folder / SHARED).read_bytes()), **{key: new_shared()[key] for key in _IN_PROJECT_FILE}}
+        values = self._project_values()
+        shared["events"] = values.get("events", [])
+        shared["roots"] = {**shared["roots"], **values.get("roots", {})}
+        for entry in entries:
+            entry["script"] = check_script(read_json((folder / (entry["fileId"] + ".json")).read_bytes()))
+        return {"scripts": entries, "shared": check_shared(shared)}
 
-    def _draft(self, db: sqlite3.Connection, session: sqlite3.Row) -> dict:
-        draft = json.loads(session["draft"])
-        if isinstance(draft, list):
-            return {"scenes": draft, "assets": self._committed_assets(db)}
-        return draft
-
-    def _sync_assets_manifest(self, state: dict) -> None:
-        # 固定パスの一覧は SQLite の確定状態から再生成できる。
-        path = self.assets_root / "EventSceneAssets.json"
-        text = dump_document(state["manifest"], DocumentKind.ASSETS)
-        if path.is_file() and path.read_bytes() == text.encode("utf-8"):
-            return
-        with TemporaryDirectory(dir=self.assets_root, prefix=".manifest-") as directory:
-            temporary = Path(directory) / path.name
-            _write_new(temporary, text)
-            temporary.replace(path)
+    @staticmethod
+    def _old_assets(db: sqlite3.Connection) -> bool:
+        if db.execute("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'asset_state'").fetchone() is None:
+            return False
+        row = db.execute("SELECT payload FROM asset_state").fetchone()
+        return bool(row and json.loads(row["payload"])["manifest"]["assets"])
 
     def start(self, owner_pid: int) -> dict:
         """複数の CLI 呼び出しで使う権限を生存中の所有プロセスに発行する。"""
@@ -274,9 +220,7 @@ class ProjectStore:
 
     def _begin(self, db, project, owner_pid, identity):
         token = uuid4().hex
-        assets = self._committed_assets(db)
-        self._sync_assets_manifest(assets)
-        draft = {"scenes": self._committed(project), "assets": assets}
+        draft = self._committed(db)
         db.execute("INSERT INTO live.session VALUES (1, ?, ?, ?, ?)",
                    (token, owner_pid, identity, _json(draft)))
         working.mark(self.root)
@@ -355,19 +299,7 @@ class ProjectStore:
             self._require_editor(db, token)
             db.execute("DELETE FROM live.editor WHERE token = ?", (token,))
 
-    def _editor_scenes(self, project, scenes):
-        prior = {item["scriptId"]: item["fileId"] for item in json.loads(project["manifest"])}
-        result = []
-        for scene in scenes:
-            original = load_document(dump_document(scene["original"], DocumentKind.ORIGINAL),
-                                     DocumentKind.ORIGINAL)
-            script_id = original["scriptId"]
-            result.append({"scriptId": script_id, "fileId": prior.get(script_id) or uuid4().hex,
-                           "name": scene["name"], "folder": script_folder(scene.get("folder", "")),
-                           "deploy": scene["deploy"], "original": original})
-        return result
-
-    def save_editor(self, token, expected_revision, scenes):
+    def save_editor(self, token, expected_revision, scripts, shared):
         """GUI の編集を、手元が基準とした版に対して確定する。"""
         with self._transaction() as db:
             self._require_editor(db, token)
@@ -375,15 +307,14 @@ class ProjectStore:
             request = self._request(db)
             if request and request["state"] in {"pending", "approved"}:
                 raise ProjectError("session_busy", "CLI の作業開始要求を確認中です。")
-            return self._save_editor(db, expected_revision, scenes)
+            return self._save_editor(db, expected_revision, scripts, shared)
 
-    def _save_editor(self, db, expected_revision, scenes):
-        project = self._project(db)
-        if project["revision"] != expected_revision:
+    def _save_editor(self, db, expected_revision, scripts, shared):
+        if self._project(db)["revision"] != expected_revision:
             raise ProjectError("revision_conflict", "保存済みの版が変更されています。")
-        return self._commit_state(db, self._editor_scenes(project, scenes), self._committed_assets(db))
+        return self._commit_state(db, scripts, shared)
 
-    def answer_editor(self, token, request_id, decision, expected_revision=None, scenes=None):
+    def answer_editor(self, token, request_id, decision, expected_revision=None, scripts=None, shared=None):
         """保存と承認を同一トランザクションで処理する。"""
         if decision not in {"save", "discard", "cancel", "save_failed"}:
             raise ValueError("不明な回答です。")
@@ -394,7 +325,7 @@ class ProjectStore:
                     or request["state"] != "pending"):
                 raise ProjectError("request_expired", "作業開始要求は失効しました。")
             self._authorize(self._session(db), None)
-            result = self._save_editor(db, expected_revision, scenes) if decision == "save" else None
+            result = self._save_editor(db, expected_revision, scripts, shared) if decision == "save" else None
             state = {"save": "approved", "discard": "approved", "cancel": "cancelled",
                      "save_failed": "save_failed"}[decision]
             db.execute("UPDATE live.editor_request SET state = ? WHERE token = ?", (state, request_id))
@@ -405,7 +336,6 @@ class ProjectStore:
         with self._transaction() as db:
             project = self._project(db)
             session = self._session(db)
-            self._sync_assets_manifest(self._committed_assets(db))
             return {"active": session is not None, "revision": project["revision"]}
 
     @contextmanager
@@ -422,271 +352,199 @@ class ProjectStore:
             project = self._project(db)
             session = self._session(db)
             self._authorize(session, token)
-            assets = self._committed_assets(db)
-            self._sync_assets_manifest(assets)
-            draft = self._draft(db, session) if session else {"scenes": self._committed(project), "assets": assets}
+            draft = json.loads(session["draft"]) if session else self._committed(db)
             return {
                 "resolution": {"width": project["width"], "height": project["height"]},
-                "textConversion": self._text_conversion(project),
-                "revision": project["revision"], "draft": session is not None,
-                "scenes": draft["scenes"],
-                "settings": load_document((self.events / "EventSceneSettings.json").read_bytes(),
-                                          DocumentKind.SETTINGS),
-                "assets": draft["assets"]["manifest"],
-                "assetRecords": draft["assets"]["records"],
+                "textConversion": self._project_values().get("textConversion", ""),
+                "revision": project["revision"], "draft": session is not None, **draft,
             }
 
+    # --- AI の編集 ---
+
     def _edit(self, token: str, action):
+        """下書きを action(scripts, shared) で変える。"""
         with self._transaction() as db:
             self._project(db)
             session = self._session(db)
             self._authorize(session, token, required=True)
-            draft = self._draft(db, session)
-            scenes = draft["scenes"]
-            result = action(scenes)
-            for scene in scenes:
-                scene["references"] = script_references(scene["original"])
+            draft = json.loads(session["draft"])
+            result = action(draft["scripts"], draft["shared"])
+            check_shared(draft["shared"])
             self._authorize(self._session(db), token, required=True)
             db.execute("UPDATE live.session SET draft = ? WHERE id = 1", (_json(draft),))
             return result
 
-    def put_scene(self, token: str, original: SceneOriginal, name: str | None = None) -> dict:
-        """原本を ID で追加または更新する。既存の選択状態と順序を保つ。"""
-        if name is not None and not name.strip():
-            raise ProjectError("invalid_name", "表示名を空にできません。")
-        content = json.loads(original.to_json())
+    @staticmethod
+    def _find(scripts: list[dict], script_id: str) -> dict:
+        for entry in scripts:
+            if entry["scriptId"] == script_id:
+                return entry
+        raise ProjectError("unknown_script", f"スクリプト「{script_id}」がありません。", "/scriptId")
 
-        def update(scenes):
-            for scene in scenes:
-                if scene["scriptId"] == original.script_id:
-                    scene["original"] = content
-                    if name is not None:
-                        scene["name"] = name
-                    break
+    def put_script(self, token: str, script: dict) -> dict:
+        """スクリプトを ID で追加または更新する。デプロイの対象と順序は変えない。"""
+        check_script(script)
+
+        def update(scripts, shared):
+            name = script["scriptId"]
+            entry = next((item for item in scripts if item["scriptId"] == name), None)
+            if entry is None:
+                scripts.append(new_entry(script))
             else:
-                scenes.append({"scriptId": original.script_id, "fileId": uuid4().hex,
-                               "name": name or original.script_id, "deploy": True, "original": content})
-            return {"scriptId": original.script_id}
-
+                entry["script"] = script
+            problems = Checker((item["script"] for item in scripts), shared,
+                               AssetLibrary(self.root, shared).animations).script(script)
+            return {"scriptId": name, "problems": [vars(item) for item in problems]}
         return self._edit(token, update)
 
-    def _find(self, scenes: list[dict], script_id: str) -> dict:
-        for scene in scenes:
-            if scene["scriptId"] == script_id:
-                return scene
-        raise ProjectError("unknown_script", "指定したシーンがありません。", "/scriptId")
-
-    def remove_scene(self, token: str, script_id: str) -> dict:
-        def remove(scenes):
-            scenes.remove(self._find(scenes, script_id))
+    def remove_script(self, token: str, script_id: str) -> dict:
+        def remove(scripts, shared):
+            scripts.remove(self._find(scripts, script_id))
+            shared["events"] = [item for item in shared["events"] if item != script_id]
             return {"scriptId": script_id}
         return self._edit(token, remove)
 
     def set_deploy(self, token: str, script_id: str, selected: bool) -> dict:
-        def select(scenes):
-            self._find(scenes, script_id)["deploy"] = selected
+        def select(scripts, shared):
+            self._find(scripts, script_id)["deploy"] = selected
             return {"scriptId": script_id, "deploy": selected}
         return self._edit(token, select)
 
-    def move_scene(self, token: str, script_id: str, index: int) -> dict:
-        def move(scenes):
-            if not 0 <= index < len(scenes):
+    def move_script(self, token: str, script_id: str, index: int) -> dict:
+        def move(scripts, shared):
+            if not 0 <= index < len(scripts):
                 raise ProjectError("invalid_index", "移動先の一覧位置を指定してください。", "/index")
-            scene = self._find(scenes, script_id)
-            scenes.remove(scene)
-            scenes.insert(index, scene)
+            entry = self._find(scripts, script_id)
+            scripts.remove(entry)
+            scripts.insert(index, entry)
             return {"scriptId": script_id, "index": index}
         return self._edit(token, move)
 
-    def import_asset(self, token: str, asset_id: str, producer: str, source: Path,
-                     dependencies: tuple[str, ...] = ()) -> dict:
-        """出力素材一式をコピーし、所有セッションの下書きに登録する。"""
-        if not asset_id.strip():
-            raise AssetError("invalid_asset_id", "/assetId", "素材識別名を空にできません。")
-        with self._transaction() as db:
-            self._project(db)
-            session = self._session(db)
-            self._authorize(session, token, required=True)
-            draft = self._draft(db, session)
-            result = self._import_asset_bundle(
-                draft["assets"], asset_id, producer, source, dependencies,
-                lambda: self._authorize(self._session(db), token, required=True),
-            )
-            db.execute("UPDATE live.session SET draft = ? WHERE id = 1", (_json(draft),))
-            return result
+    def set_event(self, token: str, script_id: str, selected: bool) -> dict:
+        def select(scripts, shared):
+            self._find(scripts, script_id)
+            events = [item for item in shared["events"] if item != script_id]
+            shared["events"] = [*events, script_id] if selected else events
+            return {"events": shared["events"]}
+        return self._edit(token, select)
 
-    def _import_asset_bundle(self, state, asset_id, producer, source, dependencies, authorize):
-        entries = state["manifest"]["assets"]
-        if asset_id in entries:
-            raise AssetError("duplicate_asset_id", "/assetId", "素材識別名は登録済みです。")
-        bundle = discover_bundle(producer, source, dependencies)
-        expected = bundle.fingerprint()
-        category = "Sprites" if bundle.kind == "sprite" else "Sounds"
-        base = self.assets_root / category
-        if base.is_symlink() or base.is_junction() or self.assets_root.is_symlink() or self.assets_root.is_junction():
-            raise AssetError("invalid_asset_path", base, "素材の保存先にリンクは使えません。")
-        folder = uuid4().hex
-        with TemporaryDirectory(dir=base, prefix=".import-") as directory:
-            payload = Path(directory) / "bundle"
-            payload.mkdir()
-            for name, item in bundle.files():
-                output = payload / name
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with item.open("rb") as reader, output.open("xb") as writer:
-                    shutil.copyfileobj(reader, writer)
-                    writer.flush()
-                    os.fsync(writer.fileno())
-            copied = discover_bundle(producer, payload / bundle.source.name, dependencies)
-            if copied.fingerprint() != expected:
-                raise AssetError("asset_changed", source, "取り込み中に素材または依存ファイルが変化しました。")
-            _move_asset_bundle(payload, base / folder, authorize)
-        entry = {"kind": bundle.kind, "path": f"{category}/{folder}/{bundle.source.name}"}
-        if bundle.dependencies:
-            entry["dependencies"] = [f"{category}/{folder}/{name}" for name in bundle.dependencies]
-        entries[asset_id] = entry
-        state["records"][asset_id] = {"producer": producer, "fingerprint": expected}
-        dump_document(state["manifest"], DocumentKind.ASSETS)
-        return {"assetId": asset_id, **entry, **state["records"][asset_id]}
+    def set_roots(self, token: str, **roots: str) -> dict:
+        def update(scripts, shared):
+            shared["roots"].update(roots)
+            return {"roots": shared["roots"]}
+        return self._edit(token, update)
 
-    def edit_editor_asset(self, token, expected_revision, asset_id, *, producer=None, source=None, scenes=()):
-        """GUI から素材の登録を更新し、未保存のスクリプトはそのまま保持する。"""
-        if not asset_id.strip():
-            raise AssetError("invalid_asset_id", "/assetId", "素材識別名を空にできません。")
-        with self._transaction() as db:
-            self._require_editor(db, token)
-            self._authorize(self._session(db), None)
-            request = self._request(db)
-            if request and request["state"] in {"pending", "approved"}:
-                raise ProjectError("session_busy", "CLI の作業開始要求を確認中です。")
-            project = self._project(db)
-            if project["revision"] != expected_revision:
-                raise ProjectError("revision_conflict", "保存済みの版が変更されています。")
-            committed = self._committed(project)
-            state = self._committed_assets(db)
-            if source is not None:
-                self._import_asset_bundle(state, asset_id, producer, source, (),
-                                          lambda: self._authorize(self._session(db), None))
+    def set_asset(self, token: str, asset_id: str, kind: str, path: str) -> dict:
+        def update(scripts, shared):
+            entry = check_asset(asset_id, {"kind": kind, "path": path.replace("\\", "/")})
+            shared["assets"][asset_id] = entry
+            AssetLibrary(self.root, shared).file(asset_id)
+            return {"assetId": asset_id, **entry}
+        return self._edit(token, update)
+
+    def remove_asset(self, token: str, asset_id: str) -> dict:
+        return self._remove_shared(token, "assets", "asset", asset_id)
+
+    def set_effect(self, token: str, effect_id: str, effect: dict) -> dict:
+        def update(scripts, shared):
+            shared["effects"][effect_id] = check_effect(effect_id, effect)
+            return {"effectId": effect_id, **effect}
+        return self._edit(token, update)
+
+    def remove_effect(self, token: str, effect_id: str) -> dict:
+        return self._remove_shared(token, "effects", "effect", effect_id)
+
+    def _remove_shared(self, token, section, kind, name):
+        def remove(scripts, shared):
+            if name not in shared[section]:
+                raise ProjectError(f"unknown_{kind}", f"「{name}」は登録されていません。")
+            if used := users(scripts, kind, name):
+                raise ProjectError(f"{kind}_in_use", "使用中です: " + "、".join(used))
+            del shared[section][name]
+            return {f"{kind}Id": name}
+        return self._edit(token, remove)
+
+    def set_value(self, token: str, name: str, value: str | None) -> dict:
+        """プレビューで使う外部の値。None なら消す。"""
+        def update(scripts, shared):
+            values = shared["previewValues"]
+            if value is None:
+                values.pop(name, None)
             else:
-                uses = {scene["name"] for scene in (*committed, *scenes) if any(
-                    ref["assetId"] == asset_id for ref in asset_references(scene["original"]))}
-                if uses:
-                    raise ProjectError("asset_in_use", "使用中の素材です: " + "、".join(sorted(uses)))
-                entries = state["manifest"]["assets"]
-                if asset_id not in entries:
-                    raise ProjectError("unknown_asset", "登録済みの素材がありません。")
-                del entries[asset_id]
-                state["records"].pop(asset_id, None)
-            result = self._commit_state(db, committed, state)
-        self.status()
-        return result
+                values[name] = value
+            return {"previewValues": values}
+        return self._edit(token, update)
 
-    def _asset_paths(self, entry: dict) -> tuple[Path, list[Path]]:
-        main = local_file(self.assets_root, entry["path"])
-        dependencies = [local_file(self.assets_root, name) for name in entry.get("dependencies", [])]
-        return main, dependencies
+    def find_assets(self, token: str | None = None) -> dict:
+        """素材のルートフォルダにある候補。"""
+        library = AssetLibrary(self.root, self.inspect(token)["shared"])
+        return {name: library.find(name) for name in dict.fromkeys(ROOTS.values()) if library.shared["roots"][name]}
 
-    def resolve_asset(self, asset_id: str, token: str | None = None) -> dict:
-        """識別名から作業プロジェクト内の主ファイルと依存ファイルを得る。"""
-        snapshot = self.inspect(token)
-        entry = snapshot["assets"]["assets"].get(asset_id)
-        if entry is None:
-            raise AssetError("unknown_asset", "/assetId", "素材識別名が登録されていません。")
-        main, dependencies = self._asset_paths(entry)
-        return {"assetId": asset_id, "kind": entry["kind"], "path": str(main),
-                "dependencies": [str(path) for path in dependencies],
-                **snapshot["assetRecords"].get(asset_id, {})}
-
-    def compare_asset(self, asset_id: str, candidate: Path, dependencies: tuple[str, ...] = (),
-                      token: str | None = None) -> dict:
-        """編集用の素材と外部候補が、依存も含めて同一かを調べる。"""
-        asset = self.resolve_asset(asset_id, token)
-        result = {"assetId": asset_id, "candidate": str(candidate), "match": "unverified"}
-        if "producer" not in asset or "fingerprint" not in asset:
-            return {**result, "reason": "missing_fingerprint"}
-        main = Path(asset["path"])
-        local = [Path(path) for path in asset["dependencies"]]
-        current = fingerprint(asset["kind"], [("", main), *(
-            (path.relative_to(main.parent).as_posix(), path) for path in local
-        )])
-        if current != asset["fingerprint"]:
-            return {**result, "reason": "working_asset_changed"}
-        try:
-            other = discover_bundle(asset["producer"], candidate, dependencies).fingerprint()
-        except AssetError as error:
-            return {**result, "reason": error.code, "path": error.path, "message": str(error)}
-        except OSError as error:
-            return {**result, "reason": "asset_io_error", "message": str(error)}
-        return {**result, "match": "identical" if current == other else "different",
-                "fingerprint": current, "candidateFingerprint": other}
+    # --- 検証と確定 ---
 
     def validate(self, token: str | None = None) -> dict:
+        """問題があれば ContractError とし、なければ警告を返す。"""
         snapshot = self.inspect(token)
-        return self._validate_scenes(snapshot["scenes"], snapshot["assets"])
+        result = self.review(snapshot["scripts"], snapshot["shared"])
+        if result["problems"]:
+            raise ContractError(result["problems"])
+        return {"warnings": result["warnings"]}
 
-    def _validate_scenes(self, scenes: list[dict], assets: dict) -> dict:
-        diagnostics = validate_project(scene["original"] for scene in scenes)
-        for index, scene in enumerate(scenes):
-            for reference in asset_references(scene["original"]):
-                asset = assets["assets"].get(reference["assetId"])
-                location = f"/{index}" + reference["path"]
-                if asset is None:
-                    diagnostics.append(Diagnostic("unknown_asset", location, "未登録の素材識別名です。"))
-                elif asset["kind"] != reference["kind"]:
-                    diagnostics.append(Diagnostic("asset_kind_mismatch", location, "命令と素材種別が一致しません。"))
-        if diagnostics:
-            raise ContractError(diagnostics)
-        selected = {scene["scriptId"] for scene in scenes if scene["deploy"]}
-        warnings = [
-            {"code": "excluded_reference", "scriptId": scene["scriptId"], **reference,
-             "message": "参照先がデプロイ対象に含まれていません。"}
-            for scene in scenes if scene["deploy"]
-            for reference in script_references(scene["original"])
-            if reference["targetScriptId"] not in selected
-        ]
-        return {"warnings": warnings}
+    def review(self, scripts: list[dict], shared: dict) -> dict:
+        """デプロイを妨げる問題と、妨げない警告。"""
+        library = AssetLibrary(self.root, shared)
+        checker = Checker((entry["script"] for entry in scripts), shared, library.animations)
+        selected = {entry["scriptId"] for entry in scripts if entry["deploy"]}
+        warnings = [{"code": "unknown_event", "scriptId": name, "message": f"イベントの起点「{name}」がありません。"}
+                    for name in shared["events"] if name not in checker.ids]
+        warnings += [{"code": "excluded_event", "scriptId": name, "message": f"イベントの起点「{name}」は、デプロイの対象外です。"}
+                     for name in shared["events"] if name in checker.ids - selected]
+        warnings += [{"code": "excluded_reference", "scriptId": entry["scriptId"], "row": row, "targetScriptId": target,
+                      "message": f"参照先「{target}」は、デプロイの対象外です。"}
+                     for entry in scripts if entry["deploy"]
+                     for row, target in references(entry["script"], "script") if target in checker.ids - selected]
+        warnings += [{"code": "missing_asset_file", "assetId": name, "message": problem}
+                     for name in shared["assets"] if (problem := library.problem(name))]
+        return {"problems": checker.problems(), "warnings": warnings}
 
-    def _write_revision(self, revision: str, scenes: list[dict]) -> list[dict]:
+    def _write_revision(self, revision: str, scripts: list[dict], shared: dict) -> list[dict]:
         directory = self.originals / revision
-        directory.mkdir()
-        manifest = []
-        for scene in scenes:
-            _write_new(directory / (scene["fileId"] + ".json"),
-                       dump_document(scene["original"], DocumentKind.ORIGINAL))
-            entry = {key: value for key, value in scene.items() if key != "original"}
-            entry["references"] = script_references(scene["original"])
-            manifest.append(entry)
-        return manifest
+        directory.mkdir(parents=True)
+        for entry in scripts:
+            _write_new(directory / (entry["fileId"] + ".json"), write_json(entry["script"]))
+        _write_new(directory / SHARED, write_json({key: item for key, item in shared.items() if key not in _IN_PROJECT_FILE}))
+        return [{key: entry[key] for key in ("scriptId", "fileId", "deploy")} for entry in scripts]
 
     def _publish(self, db: sqlite3.Connection, revision: str, manifest: list[dict]) -> None:
         db.execute("UPDATE project SET revision = ?, manifest = ? WHERE id = 1",
                    (revision, _json(manifest)))
 
     def commit(self, token: str) -> dict:
-        """原本と管理情報をまとめて公開する。セッションは維持する。"""
+        """スクリプトと共有データをまとめて公開する。セッションは維持する。"""
         with self._transaction() as db:
-            self._project(db)
             session = self._session(db)
             self._authorize(session, token, required=True)
-            draft = self._draft(db, session)
-            result = self._commit_state(db, draft["scenes"], draft["assets"], token=token)
-        # 公開後に投影を更新する。中断した場合は次の status/inspect/start で復旧する。
-        self.status()
-        return result
+            draft = json.loads(session["draft"])
+            return self._commit_state(db, draft["scripts"], draft["shared"], token=token)
 
-    def _commit_state(self, db, scenes, assets, token=None):
-        result = self._validate_scenes(scenes, assets["manifest"])
-        dump_document(assets["manifest"], DocumentKind.ASSETS)
-        for entry in assets["manifest"]["assets"].values():
-            self._asset_paths(entry)
+    def _commit_state(self, db, scripts, shared, token=None):
+        check_shared(shared)
+        names = set()
+        for entry in scripts:
+            name = check_script(entry["script"])["scriptId"]
+            if name != entry["scriptId"] or name in names:
+                fail("duplicate_script", "/scriptId", f"スクリプトの ID「{name}」が重複しているか、一覧と一致しません。")
+            names.add(name)
+        self._project_values()  # 壊れた管理ファイルは上書きしない
+        result = self.review(scripts, shared)
         revision = uuid4().hex
-        manifest = self._write_revision(revision, scenes)
+        manifest = self._write_revision(revision, scripts, shared)
         self._authorize(self._session(db), token, required=token is not None)
         self._publish(db, revision, manifest)
-        db.execute("UPDATE asset_state SET payload = ? WHERE id = 1", (_json(assets),))
         # 書けなければ、保存全体を取り消す。
-        self._adopt_text_conversion(db)
-        self._write_project()
-        return {"revision": revision, **result}
+        self._write_project(**{key: shared[key] for key in _IN_PROJECT_FILE})
+        return {"revision": revision, "problems": [vars(item) for item in result["problems"]],
+                "warnings": result["warnings"]}
 
     def end(self, token: str) -> dict:
         """作業を終了し、未公開の下書きだけを破棄する。"""
@@ -703,11 +561,9 @@ class ProjectStore:
         AI の応答が終わったときに、終了を忘れたセッションを片付けるために使う。
         """
         with self._transaction() as db:
-            project = self._project(db)
             session = self._session(db)
             if session is not None:
-                saved = {"scenes": self._committed(project), "assets": self._committed_assets(db)}
-                if self._draft(db, session) != saved:
+                if json.loads(session["draft"]) != self._committed(db):
                     return False
                 db.execute("DELETE FROM live.session WHERE id = 1")
             return True
