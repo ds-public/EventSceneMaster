@@ -1,6 +1,6 @@
 # EventSceneMaster 結合・受け入れ結果
 
-[正式仕様書 1.0](EventSceneMaster仕様書.md) と [実装計画書](EventSceneMaster実装計画書.md) に基づく工程 8 の記録。Python 側は Windows x64・CPython 3.15.3・PySide6 6.12.1、Unity 側は Unity Editor 6000.3.18f1 で検証した。Qt はオフスクリーン、Unity は隔離した最小プロジェクトのバッチ実行を使用した。
+[正式仕様書 1.0](02-Specification.md) と [実装計画書](03-ImplementationPlan.md) に基づく工程 8 の記録。Python 側は Windows x64・CPython 3.15.3・PySide6 6.12.1、Unity 側は Unity Editor 6000.3.18f1 で検証した。Qt はオフスクリーン、Unity は隔離した最小プロジェクトのバッチ実行を使用した。
 
 ## 代表シーンの通し検証
 
@@ -69,7 +69,7 @@ Python の通常テスト51件と工程 8 の追加結合テスト２件が合�
 
 ## 再実行
 
-Python は依存導入済み環境で `QT_QPA_PLATFORM=offscreen` を設定し、`python -m unittest discover -s ai_temporary/tests -v` を実行する。実物素材の指定は実装計画書第5節に従う。`EVENT_SCENE_MASTER_ACCEPTANCE_OUTPUT` に出力フォルダを指定すると、通し試験の配布ファイル・画像・結果 JSON を再生成する。
+Python は依存導入済み環境で `QT_QPA_PLATFORM=offscreen` を設定し、`.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -v` を実行する。実物素材の指定は実装計画書第5節に従う。`EVENT_SCENE_MASTER_ACCEPTANCE_OUTPUT` に出力フォルダを指定すると、通し試験の配布ファイル・画像・結果 JSON を再生成する。
 
 Unity で再実行する場合は、生成物一式を最小プロジェクトの `Assets/AcceptanceData/`、検証コードを `Assets/Editor/` に置く。Newtonsoft.Json の Editor 向け参照と Unity の Audio・ImageConversion モジュールを有効にして、上記バッチの入口を実行する。配布先のゲームでの実際の再生ランタイムと聴感検証は別プロジェクトの受け入れ範囲とする。
 

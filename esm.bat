@@ -8,9 +8,7 @@ for /f "delims=" %%P in ('%SystemRoot%\System32\where.exe $PATH:python 2^>nul') 
 if not exist "%ESM_PYTHON%" goto not_ready
 if not defined ESM_FOUND echo WARNING: Python was not found on PATH. 1>&2
 
-rem Find the package here without changing the current folder, so that relative paths keep working.
-set "PYTHONPATH=%~dp0"
-"%ESM_PYTHON%" -P -X utf8 -m event_scene_master %*
+"%ESM_PYTHON%" -I -X utf8 -m event_scene_master %*
 set "ESM_CODE=%ERRORLEVEL%"
 rem 103: the Python used to create .venv was removed or updated
 if "%ESM_CODE%"=="103" goto broken

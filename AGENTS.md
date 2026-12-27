@@ -1,8 +1,8 @@
 # EventSceneMaster
 
-EventSceneMaster は、ゲームのイベントシーンのスクリプトを作成するためのツールの開発プロジェクトである。機能概要や詳細仕様の文書は、開発リポジトリ直下の `documents/` に格納する。
+EventSceneMaster は、ゲームのイベントシーンのスクリプトを作成するためのツールの開発プロジェクトである。機能概要や詳細仕様の文書は、開発リポジトリ直下の `documents/` に格納する。一覧は [documents/README.md](documents/README.md) にある。
 
-実装時は [正式仕様書](documents/EventSceneMaster仕様書.md) を参照する。
+実装時は [正式仕様書](documents/02-Specification.md) を参照する。
 
 ## 要件定義
 
@@ -157,8 +157,14 @@ RetroSoundMaster などのほかのツールに揃える。
 
 削除してもソフトウェアの動作に問題がない、AI の作業用のフォルダとファイルは、`ai_temporary/` に集める。
 
-- 自動試験（`ai_temporary/tests/`）は繰り返し使うため、Git で管理する。片付けるときも消さない。
-- 受け入れ検証の証跡は `ai_temporary/acceptance/` に置く。それ以外も含め、`tests/` のほかは Git で管理しない。
+- 自動試験（`ai_temporary/tests/`）と開発用ライブラリの一覧（`ai_temporary/requirements-dev.txt`）は繰り返し使うため、Git で管理する。片付けるときも消さない。
+- 受け入れ検証の証跡は `ai_temporary/acceptance/` に置く。それ以外も含め、上の 2 つのほかは Git で管理しない。
+- 試験は `setup.bat --dev` で準備し、`.venv\Scripts\python.exe -m pytest` で実行する。
+
+## 更新のたびに行うこと
+
+- 画面、操作、コマンドが変わった場合は、`documents/` の仕様書と `README.md` の該当する説明を直す。
+- バージョンは、人間から上げる指示があったときだけ変える。`SoftwareInfo.json` と `pyproject.toml` の `version` を同じ値にする。
 
 ## 情報の保存先
 

@@ -20,7 +20,7 @@ MINIMUM_VERSION = (3, 13)
 
 # setup.bat を実行した Python と同じ版の環境だけを使い続ける
 VERSION_CHECK = f"import sys; sys.exit(sys.version_info[:2] != {sys.version_info[:2]})"
-LIBRARY_CHECK = "from PySide6 import QtMultimedia, QtWidgets"
+LIBRARY_CHECK = "import event_scene_master; from PySide6 import QtMultimedia, QtWidgets"
 
 
 def _succeeds(code: str) -> bool:
@@ -53,11 +53,18 @@ def _prepare_environment() -> None:
 
 def _install_required() -> bool:
     print("必須ライブラリを導入します。初回は数分かかる場合があります。")
-    return _pip_install("-r", "requirements.txt") and _succeeds(LIBRARY_CHECK)
+    # 自作パッケージの登録に必要な setuptools は、先に導入した版を使う
+    return (
+        _pip_install("-r", "requirements.txt")
+        and _pip_install("--no-deps", "--no-build-isolation", "-e", ".")
+        and _succeeds(LIBRARY_CHECK)
+    )
 
 
 def main() -> int:
-    argparse.ArgumentParser(prog="setup.bat", description="専用の Python 環境（.venv）を用意する").parse_args()
+    parser = argparse.ArgumentParser(prog="setup.bat", description="専用の Python 環境（.venv）を用意する")
+    parser.add_argument("--dev", action="store_true", help="開発用ライブラリも導入する")
+    options = parser.parse_args()
     # pip の表示と順番が入れ替わらないようにする
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -71,6 +78,9 @@ def main() -> int:
         return 1
     if not _install_required():
         print("エラー: 必須ライブラリを導入できませんでした。")
+        return 1
+    if options.dev and not _pip_install("-r", "ai_temporary/requirements-dev.txt"):
+        print("エラー: 開発用ライブラリを導入できませんでした。")
         return 1
     print("準備が完了しました。")
     return 0

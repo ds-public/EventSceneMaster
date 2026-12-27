@@ -1,11 +1,18 @@
 __pycache__/
 *.py[cod]
 .venv/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
 **/.EventSceneMaster/Backup.*
 **/.EventSceneMaster/Session.sqlite3*
 
 # ツール全体の個人用の設定と、作業用のファイル
 /.system/
+
+# Claude Code の、利用者ごとの設定
+/.claude/settings.local.json
 
 # Codex の、利用者ごとの設定
 /.codex/
@@ -13,3 +20,4 @@ __pycache__/
 # AI が検証作業のために作るファイル。繰り返し使う開発用のものだけを管理する
 /ai_temporary/*
 !/ai_temporary/tests/
+!/ai_temporary/requirements-dev.txt

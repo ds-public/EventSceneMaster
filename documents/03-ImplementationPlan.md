@@ -1,6 +1,6 @@
 # EventSceneMaster 実装計画書
 
-準拠文書は [EventSceneMaster 正式仕様書 1.0](EventSceneMaster仕様書.md)。本計画は制作ツール、プレビュー用エミュレーター、デプロイ成果物とゲーム側の接続契約を対象とする。Unity では接続契約を検証する最小構成を用意する。製品ゲームに組み込む再生ランタイムの開発は別プロジェクトとする。
+準拠文書は [EventSceneMaster 正式仕様書 1.0](02-Specification.md)。本計画は制作ツール、プレビュー用エミュレーター、デプロイ成果物とゲーム側の接続契約を対象とする。Unity では接続契約を検証する最小構成を用意する。製品ゲームに組み込む再生ランタイムの開発は別プロジェクトとする。
 
 ## 1. 実装順序と依存関係
 
@@ -9,7 +9,7 @@
 - 制作ツールの基準環境は Windows x64 と CPython 3.13 とする。データ契約層は `event_scene_master/` に置き、Python 標準ライブラリで実装する。工程 1 の検証には作業環境で利用できた CPython 3.15.3 を使用した。
 - GUI には PySide6 の Qt Widgets を採用する。シーン命令の行編集は `QTableView` と独自モデルを使い、プロパティ欄と入力候補は共通命令定義を参照する。工程 7 では PySide6 6.12.1 に固定し、Qt のオフスクリーンプラットフォームで動作を検証した。[Qt for Python の QTableView](https://doc.qt.io/qtforpython-6/PySide6/QtWidgets/QTableView.html)
 - 原本は `.EventSceneMaster/Originals/` に UTF-8 JSON で保存し、ファイル名や一覧の並びは `scriptId` から分離する。原本の各命令は共通 ID、引数、子命令列を持ち、任意の `label` を保持する。原本モデルの単一ファイル入出力を工程 1 で提供し、管理情報と複数ファイルの確定処理は工程 2 で接続する。
-- JSON の診断は `code`、`path`、`message` を持ち、`path` は JSON Pointer とする。プロジェクト検証では先頭のインデックスで入力スクリプトを識別する。CLI の実行コマンドと終了コードは工程 2 で接続する。工程 1 の T01 はリポジトリ直下から `python -m unittest discover -s ai_temporary/tests -v` で実行する。
+- JSON の診断は `code`、`path`、`message` を持ち、`path` は JSON Pointer とする。プロジェクト検証では先頭のインデックスで入力スクリプトを識別する。CLI の実行コマンドと終了コードは工程 2 で接続する。工程 1 の T01 はリポジトリ直下から `.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -v` で実行する。
 
 はじめにデータ契約と保存の境界を決める。次に、GUI を介さず CLI から作成したシーンを検証・再生・出力できるようにする。GUI は同じ原本モデル、命令定義、保存処理を利用する。再生処理は時刻・入力・画像・音声の接続先を差し替えられる構成とし、自動テストでは仮想時刻と試験入力を使う。
 
@@ -93,7 +93,7 @@ T01〜T05 と T08 のデータ・動作検証は自動化する。描画の見�
 
 同一性は主ファイルの内容、依存相対パスと各依存ファイルの内容から計算した素材一式の SHA-256 で照合する。生成済みのハッシュを持たない出力も、実体がそろっていれば照合できる。判定は `identical`・`different`・`unverified` を返し、ファイル名だけで同一と判定しない。共有参照への差し替えは工程 6 がこの結果を利用する。
 
-T03 の実物確認を再実行するときは、`EVENT_SCENE_MASTER_T03_EXPORTS` に、`elements/Character/Character.json`、`atlas/Character/Character.json` とその依存一式、`pickup.wav`、`requiem.ogg` を置いたフォルダを指定して `python -m unittest discover -s ai_temporary/tests -v` を実行する。指定がなくても試験用素材で契約検証を実行する。
+T03 の実物確認を再実行するときは、`EVENT_SCENE_MASTER_T03_EXPORTS` に、`elements/Character/Character.json`、`atlas/Character/Character.json` とその依存一式、`pickup.wav`、`requiem.ogg` を置いたフォルダを指定して `.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -v` を実行する。指定がなくても試験用素材で契約検証を実行する。
 
 ## 6. 工程 4 の実行インターフェース
 
@@ -102,7 +102,7 @@ T03 の実物確認を再実行するときは、`EVENT_SCENE_MASTER_T03_EXPORTS
 - `acknowledge()` で台詞を送り、`choose(id)` で選択肢を確定し、`cancel()` でイベントを終了する。`waitForRunning: false` は時間演出との並行表示を許す。後続メッセージや選択肢は先行メッセージの終了を待ち、通常終了でも表示中の最後のメッセージを送るまで待つ。
 - `Wait` は時間指定の待機対象を開始し、`WaitAll` は実行中の対象と合流する。メディアの時間をホストが `media_duration(asset, animation_id)` から渡せないときは `media_finished(operation_id)` で完了を通知できる。時間付き命令には任意の `operationId` を付け、`Stop` から指定できる。`If` または `While` の条件に `instanceExists` と文字列値の式を指定すると、既存インスタンスの有無を確認できる。
 - ゲーム入力はメッセージ展開に使い、同名かつ同型のイベントシーン変数が宣言されている場合は開始値にも使う。正常終了の維持指定では終了時点の表示スナップショットを返す。終了時はタイマー・音声・アニメーション・入力待ちを解除する。
-- フレーム予算と連続実行上限は空の無限ループにも適用するため、ループの反復確認を実行ステップに含める。T04・T05 は `python -m unittest discover -s ai_temporary/tests -p 'test_t0[45].py' -v` で単独実行できる。
+- フレーム予算と連続実行上限は空の無限ループにも適用するため、ループの反復確認を実行ステップに含める。T04・T05 は `.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -p 'test_t0[45].py' -v` で単独実行できる。
 
 ## 7. 工程 5 のプレビュー操作と検証
 
@@ -127,7 +127,7 @@ T03 の実物確認を再実行するときは、`EVENT_SCENE_MASTER_T03_EXPORTS
 
 生成物は出力ルートの隣にある配布管理フォルダで構築し、再読込とローカル・共有素材の解決を検証した後で `EventScenes/` を切り替える。前回の管理記録に一致する `EventScenes/` だけを置き換え、同じルートの他のファイルは変更しない。切り替え中のプロセス終了は、次の配布または再検証で復旧する。２回のフォルダ移動の間は、管理機能を通さず直接読むゲームエンジンから一時的に `EventScenes/` が見えない場合がある。ゲーム側の読み込みは配布完了後に行う。
 
-T08 は `python -m unittest discover -s ai_temporary/tests -p 'test_t08.py' -v` で実行する。配布 JSON を再読込し、仮想時刻を使って原本と同じ選択肢を操作し、演出イベントの時刻・順序と終了結果を比較する。配布に伴って変わる素材パスは識別名にそろえて比較し、パス先の実体は別途検証する。
+T08 は `.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -p 'test_t08.py' -v` で実行する。配布 JSON を再読込し、仮想時刻を使って原本と同じ選択肢を操作し、演出イベントの時刻・順序と終了結果を比較する。配布に伴って変わる素材パスは識別名にそろえて比較し、パス先の実体は別途検証する。
 
 ## 9. 工程 7 の編集操作と CLI 引き継ぎ
 
@@ -135,4 +135,4 @@ T08 は `python -m unittest discover -s ai_temporary/tests -p 'test_t08.py' -v` 
 - 命令選択と型付き入力欄は共通命令定義を使用する。アセット・遷移先は一覧から選択でき、変数参照、条件式、名前付きの引数・結果は専用入力欄で編集する。「行に反映」で分岐見出しや引数表示を更新する。保存・再生時にも選択行の入力を原本へ反映する。再生ボタンは選択中のシーンを開始する。隣のチェックボックスがオンなら配布と共通のシーン変換と JSON 検証・再読込をメモリ上で行う。オフなら原本を用いる。どちらも未保存の変更と全シーンを含むスナップショットを利用する。デプロイは保存に成功した版を使用する。
 - プロジェクトごとに一つの編集画面を、プロセス ID と生成時刻で登録する。GUI 起動中に `session-start` が実行されると、CLI は SQLite に作業開始要求を登録して応答を待つ。未保存時は GUI が保存・保存せず作業・取消を提示し、保存と承認は同じトランザクションに含める。保存失敗時は従来の確定版と編集中の入力を維持し、CLI に `editor_save_failed` を返す。確認中は競合した作業開始を拒否し、GUI の応答がない場合は 120 秒で要求を解除する。
 - GUI は承認前に全体を暗化して画面の操作を無効にし、開いているプレビューも閉じる。承認後、CLI がセッションを取得する段階で要求側と所有者の生存を再確認する。セッションの終了や所有者消失を検知したら、最後の確定版を読み直してから操作を再開する。既存の CLI 作業中に GUI を起動した場合も、終了まで編集を無効にする。
-- T09 は `QT_QPA_PLATFORM=offscreen` の Qt GUI と別プロセスの CLI を用い、３つの選択肢、保存失敗、暗化と操作禁止、正常・異常終了時の再読込、未保存原本のプレビューと確定版のデプロイを確認する。編集ウィンドウは既定の 1600×900 を基準に、枠とタイトルバーを含めて起動時の作業領域に収める。負の画面座標を持つ小さいモニターでも検証する。コマンドは `python -m unittest discover -s ai_temporary/tests -p 'test_t09.py' -v`。
+- T09 は `QT_QPA_PLATFORM=offscreen` の Qt GUI と別プロセスの CLI を用い、３つの選択肢、保存失敗、暗化と操作禁止、正常・異常終了時の再読込、未保存原本のプレビューと確定版のデプロイを確認する。編集ウィンドウは既定の 1600×900 を基準に、枠とタイトルバーを含めて起動時の作業領域に収める。負の画面座標を持つ小さいモニターでも検証する。コマンドは `.venv\Scripts\python.exe -m unittest discover -s ai_temporary/tests -p 'test_t09.py' -v`。

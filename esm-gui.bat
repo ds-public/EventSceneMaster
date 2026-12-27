@@ -10,14 +10,12 @@ rem pythonw.exe shows no error, so check the environment first.
 "%ESM_PYTHON%" -I -c "" >nul 2>&1
 if not "%ERRORLEVEL%"=="0" goto broken
 
-rem Find the package here without changing the current folder, so that relative paths keep working.
-set "PYTHONPATH=%~dp0"
 if "%~1"=="" goto no_file
-start "" "%ESM_WINDOW%" -P -X utf8 -m event_scene_master.gui "%~f1"
+start "" "%ESM_WINDOW%" -I -X utf8 -m event_scene_master.gui "%~f1"
 goto started
 
 :no_file
-start "" "%ESM_WINDOW%" -P -X utf8 -m event_scene_master.gui
+start "" "%ESM_WINDOW%" -I -X utf8 -m event_scene_master.gui
 
 :started
 if defined ESM_FOUND exit /b 0

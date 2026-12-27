@@ -3,3 +3,6 @@
 PySide6-Essentials==6.12.1
 PySide6-Addons==6.12.1
 shiboken6==6.12.1
+
+# ツール自身のパッケージを専用環境に登録するために使う
+setuptools==84.2.1
