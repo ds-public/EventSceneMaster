@@ -9,8 +9,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .commands import COMMANDS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, value
+from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, value
 from .theme import colors
+from .timing_icons import timing_icon, timing_tip
 from .tips import put, put_choice, put_inside
 
 EMPTY = "（選んでください）"
@@ -93,11 +94,13 @@ class RowForm(QWidget):
         title = QLabel(names.command(row["command"]))
         title.setStyleSheet("font-size: 16px; font-weight: bold;")
         layout.addWidget(title)
-        notes = [row["command"]] if names.command(row["command"]) != row["command"] else []
+        if names.command(row["command"]) != row["command"]:
+            layout.addWidget(self._weak(row["command"]))
         if command:
-            notes.append("終わるまで次の行へ進まない" if command.finishes else "すぐ次の行へ進む")
-        layout.addWidget(self._weak("　・　".join(notes)))
-        if command:
+            self.timing_icon, self.timing_text = QLabel(), self._weak("")
+            line = _pair(self.timing_icon, self.timing_text)
+            line.layout().setStretch(1, 1)
+            layout.addWidget(line)
             layout.addWidget(self._weak(command.description))
         self.problem = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.problem.setStyleSheet(f"color: {colors()['error']}; font-weight: bold;")
@@ -120,6 +123,10 @@ class RowForm(QWidget):
             else:
                 put_inside(widget, parameter.description, "「現在の値から始める」を選んでいます")
             self.controls[parameter.name] = widget
+        if command:
+            self._show_timing()
+            # 入力欄を作り直さない変更でも、動き方の表示を合わせる
+            self.changed.connect(self._follow)
         change = put(QPushButton("別の命令に変える…"), "この行の命令を選び直します。同じ項目の値は残します")
         change.clicked.connect(self.replace_requested)
         layout.addSpacing(12)
@@ -131,6 +138,21 @@ class RowForm(QWidget):
         label = QLabel(text, wordWrap=True)
         label.setForegroundRole(label.palette().ColorRole.PlaceholderText)
         return label
+
+    def _follow(self, changes, _):
+        self.row = {**self.row, "parameters": {**self.row["parameters"], **changes}}
+        self._show_timing()
+
+    def _show_timing(self):
+        """今の入力値での動き方を示し、「待機」で待つかを選べない間は、その欄を使えなくする。"""
+        kind = timing_of(self.row)
+        self.timing_icon.setPixmap(timing_icon(kind).pixmap(20, 20))
+        self.timing_text.setText(TIMINGS[kind][0])
+        for label in (self.timing_icon, self.timing_text):
+            put(label, timing_tip(kind))
+        if box := self.controls.get("awaited"):
+            box.setEnabled(can_be_awaited(self.row))
+            box.setProperty("tipsReason", "終わらずに繰り返すものと、時間が 0 のものは、待つかどうかを選べません")
 
     def show_problems(self, problems):
         self.problem.setText("\n".join(

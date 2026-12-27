@@ -95,38 +95,40 @@ class _Commands:
         del self.sprites[instance]
         self.emit("sprite_removed", instance=instance)
 
-    def PlayAnimation(self, instance, animation, loop):
+    def PlayAnimation(self, instance, animation, loop, awaited):
         duration = self.duration(self.sprite(instance)["asset"], animation)
-        self.begin("animation", ("animation", instance, animation), None if loop else duration, awaited=not loop,
+        self.begin("animation", ("animation", instance, animation), None if loop else duration, awaited=awaited and not loop,
                    instance=instance, animation=animation, loop=loop, length=duration)
 
-    def Tween(self, instance, property, to, duration, ease, **start):
+    def Tween(self, instance, property, to, duration, ease, awaited, **start):
         sprite = self.sprite(instance)
         begin = start["from"]
         channel = ("tween", instance, property)
         # 前の動きを今の位置で止めてから、続きを始める
         self.stop_channel(channel)
-        self.begin("tween", channel, duration, awaited=True, instance=instance, property=property, ease=ease,
+        self.begin("tween", channel, duration, awaited=awaited, instance=instance, property=property, ease=ease,
                    start=deepcopy(sprite[property] if begin is None else begin), end=deepcopy(to))
 
     def PlayBgm(self, asset, volume, fadeIn):
         self.begin("bgm", ("bgm",), None, asset=asset, volume=volume, loop=True, gain=(0 if fadeIn else 1),
                    fade=(self.now, fadeIn, 0, 1) if fadeIn else None)
 
-    def StopBgm(self, fadeOut):
+    def StopBgm(self, fadeOut, awaited):
         for item in list(self.operations.values()):
             if item.channel == ("bgm",):
                 if fadeOut:
                     item.data["fade"] = (self.now, fadeOut, item.data["gain"], 0)
+                    item.awaited = awaited
                 else:
                     self.stop(item)
 
-    def PlaySe(self, asset, volume, pitch, pan):
-        self.begin("se", None, None, asset=asset, volume=volume, pitch=pitch, pan=pan, loop=False, gain=1, fade=None)
+    def PlaySe(self, asset, volume, pitch, pan, awaited):
+        # 長さは再生する側だけが知っているため、media_finished で終わる
+        self.begin("se", None, None, awaited=awaited, asset=asset, volume=volume, pitch=pitch, pan=pan, loop=False, gain=1, fade=None)
 
-    def ScreenEffect(self, effect, direction):
+    def ScreenEffect(self, effect, direction, awaited):
         found = self.shared["effects"][effect]
-        self.begin("screen", ("screen",), found["duration"], awaited=True, direction=direction,
+        self.begin("screen", ("screen",), found["duration"], awaited=awaited, direction=direction,
                    color=found["color"], motion=found["motion"])
 
     def ShowMessage(self, speaker, text):

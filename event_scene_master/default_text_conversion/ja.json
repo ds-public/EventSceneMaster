@@ -33,6 +33,7 @@
 		"priority": "表示優先順位",
 		"animation": "アニメーション",
 		"loop": "ループ",
+		"awaited": "「待機」で待つ",
 		"property": "項目",
 		"from": "開始値",
 		"to": "終了値",

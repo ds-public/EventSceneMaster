@@ -7,9 +7,10 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
 )
 
-from .commands import CATEGORIES, COMMANDS, value
+from .commands import CATEGORIES, COMMANDS, TIMINGS, timing_of, value
 from .theme import colors
-from .tips import put
+from .timing_icons import timing_icon, timing_tip
+from .tips import Tips, put
 
 LABEL, COMMAND, PARAMETERS, MEMO = range(4)
 HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
@@ -121,9 +122,9 @@ class ScriptModel(QAbstractTableModel):
 
 
 class _Delegate(QStyledItemDelegate):
-    """分類の色、問題の背景、終わるまで進まない命令の下の線、入力値の要約を描く。"""
+    """分類の色、動き方のアイコン、問題の背景、終わるまで進まない命令の下の線、入力値の要約を描く。"""
 
-    GAP, SPACE = 5, 16
+    GAP, SPACE, ICON = 5, 16, 20
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -138,6 +139,10 @@ class _Delegate(QStyledItemDelegate):
             found.append((name, label, text, left, left + first + self.GAP))
             left += first + self.GAP + second + self.SPACE
         return found
+
+    def icon_rect(self, rect):
+        """命令の欄の中の、アイコンの位置。"""
+        return QRect(rect.left() + 10, rect.top() + (rect.height() - self.ICON) // 2, self.ICON, self.ICON)
 
     def part_at(self, option, index, x):
         """x の位置にある項目名。"""
@@ -154,7 +159,8 @@ class _Delegate(QStyledItemDelegate):
         option = QStyleOptionViewItem(option)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         option.state &= ~QStyle.StateFlag.State_HasFocus
-        rect = option.rect
+        # 文字の位置をずらすときに、一緒に変わらないようにする
+        rect = QRect(option.rect)
         painter.save()
         if index.row() in model.problems and not selected:
             painter.fillRect(rect, QColor(tint["error_back"]))
@@ -178,11 +184,13 @@ class _Delegate(QStyledItemDelegate):
                 option.palette.setColor(QPalette.ColorRole.Text, option.palette.color(QPalette.ColorRole.HighlightedText))
             option.state &= ~QStyle.StateFlag.State_MouseOver
             if index.column() == COMMAND:
-                option.rect = rect.adjusted(6, 0, 0, 0)
+                option.rect = rect.adjusted(self.ICON + 12, 0, 0, 0)
             super().paint(painter, option, index)
         if index.column() == COMMAND:
             painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(tint[command.category] if command else tint["error"]))
-        if command is not None and command.finishes:
+            if command is not None:
+                timing_icon(timing_of(row)).paint(painter, self.icon_rect(rect))
+        if command is not None and command.timing == "blocking":
             painter.setPen(QPen(QColor(tint["strong"]), 2))
             painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
         painter.restore()
@@ -204,10 +212,11 @@ class ScriptTable(QTableView):
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
                              | QAbstractItemView.EditTrigger.SelectedClicked)
         self.setWordWrap(False)
+        self.viewport().setMouseTracking(True)
         header = self.horizontalHeader()
         header.setHighlightSections(False)
         header.setSectionResizeMode(PARAMETERS, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((LABEL, 96), (COMMAND, 170), (MEMO, 160)):
+        for column, width in ((LABEL, 96), (COMMAND, 196), (MEMO, 160)):
             self.setColumnWidth(column, width)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -230,6 +239,19 @@ class ScriptTable(QTableView):
         model.select(selection, flags.ClearAndSelect)
         if rows:
             self.scrollTo(index)
+
+    def mouseMoveEvent(self, event):
+        """動き方のアイコンに重ねている間だけ、その説明をすぐに示す。"""
+        super().mouseMoveEvent(event)
+        tips, view, index = Tips.shared(), self.viewport(), self.indexAt(event.position().toPoint())
+        kind = timing_of(self.script.rows[index.row()]) if index.isValid() and index.column() == COMMAND else ""
+        rect = self.itemDelegate().icon_rect(self.visualRect(index)) if kind else QRect()
+        if event.buttons() or not rect.contains(event.position().toPoint()):
+            if tips.target is view:
+                tips.hide()
+        elif (tips.target, tips.part) != (view, index.row()):
+            tips.show(view, timing_tip(kind), QRect(view.mapToGlobal(rect.topLeft()), rect.size()))
+            tips.part = index.row() if tips.target is view else None
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -259,7 +281,7 @@ class CommandPicker(QDialog):
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
         self.note = QLabel(wordWrap=True)
-        self.note.setMinimumHeight(self.note.fontMetrics().height() * 2)
+        self.note.setMinimumHeight(self.note.fontMetrics().height() * 3)
         self.note.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.note)
         self.buttons, tint = {}, colors()
@@ -270,7 +292,9 @@ class CommandPicker(QDialog):
             row.setContentsMargins(0, 2, 0, 2)
             for command in COMMANDS.values():
                 if command.category == category:
-                    button = put(QPushButton(names.command(command.id), autoDefault=False), command.description)
+                    kind = timing_of({"command": command.id, "parameters": {}})
+                    button = put(QPushButton(names.command(command.id), autoDefault=False), f"{command.description}\n{TIMINGS[kind][0]}")
+                    button.setIcon(timing_icon(kind))
                     button.setProperty("words", f"{command.id} {names.command(command.id)}".casefold())
                     button.clicked.connect(lambda _, name=command.id: self.choose(name))
                     button.installEventFilter(self)

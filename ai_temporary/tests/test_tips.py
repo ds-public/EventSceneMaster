@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
-from PySide6.QtGui import QEnterEvent, QHelpEvent, QHoverEvent
+from PySide6.QtGui import QEnterEvent, QHelpEvent, QHoverEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from event_scene_master import start, tips
@@ -116,6 +116,38 @@ class TipsTest(unittest.TestCase):
         self.assertIn("a", shown(self.editor))
         rest(table, table.visualRect(table.script.index(1, 1)).center())
         self.assertIsNone(shown(self.editor))
+
+    def test_timing_icon_explains_itself_at_once(self):
+        editor, table = self.editor, self.editor.table
+        editor.document.insert_rows("A", 0, [row("PlaySe", asset="音")])
+        editor.refresh([0])
+        view, rect = table.viewport(), table.visualRect(table.script.index(0, 1))
+
+        def move(point):
+            place = QPointF(point)
+            QApplication.sendEvent(view, QMouseEvent(QEvent.Type.MouseMove, place, view.mapToGlobal(place), Qt.MouseButton.NoButton,
+                                                     Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+        icon = table.itemDelegate().icon_rect(rect).center()
+        move(icon)
+        self.assertIn("待ちません", shown(editor))
+        # 止めても、行の説明に置き換わらない
+        rest(table, icon)
+        self.assertIn("待ちません", shown(editor))
+        move(rect.center())
+        self.assertIsNone(shown(editor))
+        box = editor._form.controls["awaited"]
+        box.click()
+        self.assertIn("待つ", editor._form.timing_text.text())
+        move(icon)
+        self.assertIn("終わるまで待ちます", shown(editor))
+        editor.document.insert_rows("A", 0, [row("PlayAnimation")])
+        editor.refresh([0])
+        box = editor._form.controls["awaited"]
+        self.assertTrue(box.isEnabled())
+        editor._form.controls["loop"].click()
+        self.assertFalse(box.isEnabled())
+        enter(box)
+        self.assertIn("今は使えません: 終わらずに", shown(editor))
 
     def test_menus(self):
         bar = self.editor.menu_bar

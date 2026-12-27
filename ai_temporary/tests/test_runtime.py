@@ -60,6 +60,29 @@ class Runtime(unittest.TestCase):
         first = next(event["id"] for event in events if event["type"] == "started")
         self.assertIn(("ended", first), [(event["type"], event.get("id")) for event in events])
 
+    def test_rows_choose_whether_wait_all_waits(self):
+        """「待機」で待つと決めたものだけを待つ。音は、再生する側から終わりを受け取る。"""
+        engine, events = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=9, awaited=False),
+                                       row("PlayAnimation", instance="a", animation="Idle", loop=True, awaited=True),
+                                       row("PlaySe", asset="音", awaited=True), row("WaitAll"), row("ShowMessage", text="終")))
+        engine.advance(0)
+        engine.advance(5)
+        self.assertIsNone(engine.prompt)
+        engine.media_finished(next(event["id"] for event in events if event["type"] == "started" and event["kind"] == "se"))
+        engine.advance(5.1)
+        self.assertIsNotNone(engine.prompt)
+        self.assertEqual({item.kind for item in engine.operations.values()}, {"tween", "animation"})
+
+    def test_fade_out_can_be_awaited(self):
+        for awaited in (True, False):
+            engine, _ = runner(script("A", row("PlayBgm", asset="曲"), row("StopBgm", fadeOut=1, awaited=awaited), row("WaitAll"),
+                                      row("ShowMessage", text="終")))
+            engine.advance(0)
+            with self.subTest(awaited):
+                self.assertEqual(engine.prompt is None, awaited)
+                engine.advance(1)
+                self.assertIsNotNone(engine.prompt)
+
     def test_bgm_fades(self):
         engine, events = runner(script("A", row("PlayBgm", asset="曲", fadeIn=2), row("Wait", duration=1), row("StopBgm", fadeOut=1),
                                        row("ShowMessage", text="終")))

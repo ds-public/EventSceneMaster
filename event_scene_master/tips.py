@@ -58,7 +58,8 @@ class Tips(QObject):
         inner = target.property("tipsInner")
         if kind == QEvent.Type.ToolTip:
             wide = target.parent() if inner else target
-            if is_wide(wide):
+            # 一覧の中の一部分の説明を出している間は、そちらを残す
+            if is_wide(wide) and self.target is not target:
                 self.show(wide, item_message(wide, event.globalPos()), QRect(event.globalPos(), QSize(1, 16)))
             # 標準の表示は、どの部品でも使わない
             return True

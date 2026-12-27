@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from event_scene_master.commands import COMMANDS, describe
+from event_scene_master.commands import COMMANDS, TIMINGS, describe, timing_of
 from event_scene_master.runtime import EventRuntime
 from event_scene_master.script import (
     Checker, ContractError, check_script, check_shared, new_shared, read_json, rename, rgba, script_role, write_json,
@@ -100,6 +100,23 @@ class Script(unittest.TestCase):
         self.assertEqual(set(common["commands"]), set(names["commands"]))
         self.assertEqual(set(common["parameters"]), set(names["parameters"]))
         self.assertLessEqual(set(names["options"]), set(common["options"]))
+
+    def test_timing_follows_the_values(self):
+        cases = {
+            "parallel": (("Tween", {}), ("PlayAnimation", {}), ("ScreenEffect", {}), ("PlaySe", {"awaited": True}),
+                         ("StopBgm", {"fadeOut": 1, "awaited": True})),
+            "background": (("Tween", {"awaited": False}), ("PlayAnimation", {"loop": True}), ("PlayBgm", {}), ("PlaySe", {}),
+                           ("StopBgm", {"fadeOut": 1})),
+            "instant": (("Tween", {"duration": 0}), ("StopBgm", {"awaited": True}), ("AddSprite", {}), ("Goto", {})),
+            "blocking": (("Wait", {}), ("WaitAll", {}), ("ShowMessage", {}), ("ShowChoices", {})),
+            "": (("Future", {}),)}
+        for kind, rows in cases.items():
+            for name, parameters in rows:
+                with self.subTest(name, **parameters):
+                    self.assertEqual(timing_of({"command": name, "parameters": parameters}), kind)
+        for command in COMMANDS.values():
+            self.assertIn(command.timing, TIMINGS)
+            self.assertEqual(command.parameter("awaited") is not None, command.timing == "parallel", command.id)
 
     def test_names(self):
         names = Names({"commands": {"Wait": "待つ"}, "options": {"direction.hide": "隠す"}})

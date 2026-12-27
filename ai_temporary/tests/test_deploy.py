@@ -45,7 +45,7 @@ class Deploy(unittest.TestCase):
         rows = json.loads((root / "EventSceneScripts/000_最初_ A/最初_ A.json").read_bytes())["rows"]
         # 省略した値には既定値を補い、メモと、現在の値から始める印（null）は書かない
         self.assertEqual(rows[1], {"command": "Tween", "parameters": {
-            "instance": "a", "property": "position", "to": [1, 2], "duration": .5, "ease": "Linear"}})
+            "instance": "a", "property": "position", "to": [1, 2], "duration": .5, "ease": "Linear", "awaited": True}})
         self.assertEqual((rows[0]["label"], rows[0]["parameters"]["scale"], "memo" in rows[0]), ("先頭", 1, False))
         settings = json.loads((root / "EventSceneSettings.json").read_bytes())
         self.assertEqual((settings["events"], settings["resolution"]), (["最初: A"], {"width": 384, "height": 216}))
