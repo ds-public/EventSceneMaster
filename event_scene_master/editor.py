@@ -25,6 +25,7 @@ from .qt_dialogs import FileDialog
 from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore, script_folder
 from .text_conversion import TEXT_CONVERSIONS, load_text_conversion
+from .theme import application
 
 
 _COMMAND_DEFINITIONS = {**LEGACY_COMMANDS, **COMMANDS}
@@ -484,7 +485,8 @@ class EditorWindow(QWidget):
         self._release_form()
         status = "保存済みの原本を読み込みました"
         try:
-            self.model.labels, self.model.argument_labels = load_text_conversion(snapshot["textConversion"])
+            self.model.labels, self.model.argument_labels = load_text_conversion(
+                self.store.root, snapshot["textConversion"])
         except (OSError, ValueError) as error:
             self.model.labels, self.model.argument_labels = {}, {}
             status = f"名称変換を読み込めません: {error}"
@@ -954,7 +956,7 @@ def _chosen_interval(settings):
 
 def run_editor(store=None, *, initialize=False):
     """store を省くと、選択画面で決める。画面から別のプロジェクトを選んだら、開き直す。"""
-    app = QApplication.instance() or QApplication([])
+    app = application()
     given = store is not None
     if initialize:
         if not store.root.is_dir():

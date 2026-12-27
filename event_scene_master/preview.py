@@ -17,6 +17,7 @@ from .preview_audio import QtAudio
 from .deploy import compile_scene
 from .preview_sprites import CompositeSprite, rgba
 from .runtime import EventRuntime
+from .theme import application
 from .timeline import PlaybackError
 from .validation import DocumentKind, dump_document, load_document
 
@@ -511,7 +512,7 @@ class PreviewWindow(QWidget):
 
 def run_preview(store, token=None):
     """CLI から独立のプレビューウィンドウを起動する。"""
-    app = QApplication.instance() or QApplication([])
+    app = application()
     window = PreviewWindow(store, token)
     show_in_work_area(window)
     return app.exec()

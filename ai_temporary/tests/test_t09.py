@@ -394,14 +394,14 @@ class T09(unittest.TestCase):
         self.assertEqual(defaults, [384, 216])
         store = ProjectStore(folder)
         self.assertEqual(store.inspect()["resolution"], {"width": 640, "height": 360})
-        self.assertEqual(store.inspect()["textConversion"], "ja")
+        self.assertEqual(store.inspect()["textConversion"], "TextConversion/ja.json")
         self.assertTrue((store.events / "EventSceneSettings.json").is_file())
         self.assertTrue((store.assets_root / "EventSceneAssets.json").is_file())
 
     def test_display_conversion_uses_common_keys_for_input_and_saved_original(self):
         self.assertEqual(self.editor._command.currentText(), "ShowMessage")
         from event_scene_master.text_conversion import load_text_conversion
-        self.editor.model.labels, self.editor.model.argument_labels = load_text_conversion("ja")
+        self.editor.model.labels, self.editor.model.argument_labels = load_text_conversion(self.store.root, "ja")
         self.editor._refresh(self.editor._scene()["original"]["commands"])
         combo = self.editor._command
         combo.setCurrentIndex(combo.findData("AddSprite"))

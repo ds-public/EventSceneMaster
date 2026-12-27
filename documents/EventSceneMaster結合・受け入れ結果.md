@@ -9,7 +9,7 @@
 3. プレビューの試験入力に `Player = Codex` を渡した。仮想時刻 `0.25` 秒で Tween と待機を終え、`GUI edited Codex` を表示した。Space で台詞を送り、数字キー `1` で `advance` を選んだ。`0.375` 秒のフェードは不透明度 `0.5`、`0.5` 秒で正常終了した。
 4. CLI で別ルートにデプロイし、`deploy-validate` で再読込した。出力は `Acceptance`、`Common` と必要素材３件で、警告は０件だった。配布版を同じ仮想時刻と入力で再生し、終了区分 `completed`、結果 `Selection = advance`、終了時の `Host` の位置 `(192, 100)` とアルファ `1` がプレビューと一致した。終了時には音声・入力待ち・フェードが解除された。
 
-再現用コードは [test_acceptance.py](../tests/test_acceptance.py)。実行証跡は [代表シーンの結果 JSON](../.acceptance/Run/AcceptanceData/result.json)、[プレビューの取得画像](../.acceptance/Run/AcceptanceData/preview.png)、[Python テストログ](../.acceptance/Run/unittest.log) に保存した。`.acceptance/` はローカルの検証物であり、配布物には含めない。
+再現用コードは [test_acceptance.py](../ai_temporary/tests/test_acceptance.py)。実行証跡は [代表シーンの結果 JSON](../ai_temporary/acceptance/Run/AcceptanceData/result.json)、[プレビューの取得画像](../ai_temporary/acceptance/Run/AcceptanceData/preview.png)、[Python テストログ](../ai_temporary/acceptance/Run/unittest.log) に保存した。`ai_temporary/acceptance/` はローカルの検証物であり、配布物には含めない。
 
 初回の通し試験では、Qt の音声停止後も FFmpeg 側が WAV を開いたままで、Windows 上の作業領域の後片付けに失敗した。プレーヤーとデコーダーのソースを停止時に解除するよう変更し、同じ実物素材を使った再試験で後片付けまで完了した。
 
@@ -33,9 +33,9 @@ Python の通常テスト51件と工程 8 の追加結合テスト２件が合�
 
 ### Unity の検証範囲
 
-最小プロジェクトに代表シーンの配布ファイルと [Unity 側の検証コード](../tests/unity/UnityContractAcceptance.cs) を配置し、`-batchmode -nographics -executeMethod EventSceneMaster.Acceptance.UnityContractAcceptance.Run` で実行した。Unity の PNG デコード、パッケージと依存パス、入力の欠落・型不一致、出力の選択 ID を確認した。CPU 上の Unity `Texture2D` の２画素で、ゲーム背景と人物に同じフェードが適用されることを確認した。正常・キャンセル・エラーの各経路では、検証ホストの表示物・`AudioSource`・入力待ち・フェードを確認し、維持表示は正常終了時にだけゲーム側へ移管した。
+最小プロジェクトに代表シーンの配布ファイルと [Unity 側の検証コード](../ai_temporary/tests/unity/UnityContractAcceptance.cs) を配置し、`-batchmode -nographics -executeMethod EventSceneMaster.Acceptance.UnityContractAcceptance.Run` で実行した。Unity の PNG デコード、パッケージと依存パス、入力の欠落・型不一致、出力の選択 ID を確認した。CPU 上の Unity `Texture2D` の２画素で、ゲーム背景と人物に同じフェードが適用されることを確認した。正常・キャンセル・エラーの各経路では、検証ホストの表示物・`AudioSource`・入力待ち・フェードを確認し、維持表示は正常終了時にだけゲーム側へ移管した。
 
-[Unity バッチログ](../.acceptance/UnityContract/t07.log) には `ESM_T07_PASS Unity 6000.3.18f1` が出力され、終了コードは `0`。Unity MCP は初期化できたが、最小プロジェクトのツール一覧は０件だったため、T07 の実行は Editor バッチを使用した。Unity の最小ホストは配布データとホスト境界を検証する構成で、スクリプト全命令の製品ランタイムによる再生、GPU・実画面での合成、実機の音声聴取とループの継ぎ目は未確認。
+[Unity バッチログ](../ai_temporary/acceptance/UnityContract/t07.log) には `ESM_T07_PASS Unity 6000.3.18f1` が出力され、終了コードは `0`。Unity MCP は初期化できたが、最小プロジェクトのツール一覧は０件だったため、T07 の実行は Editor バッチを使用した。Unity の最小ホストは配布データとホスト境界を検証する構成で、スクリプト全命令の製品ランタイムによる再生、GPU・実画面での合成、実機の音声聴取とループの継ぎ目は未確認。
 
 ## 正式仕様書 第7節の受け入れ条件
 
@@ -69,7 +69,7 @@ Python の通常テスト51件と工程 8 の追加結合テスト２件が合�
 
 ## 再実行
 
-Python は依存導入済み環境で `QT_QPA_PLATFORM=offscreen` を設定し、`python -m unittest discover -s tests -v` を実行する。実物素材の指定は実装計画書第5節に従う。`EVENT_SCENE_MASTER_ACCEPTANCE_OUTPUT` に出力フォルダを指定すると、通し試験の配布ファイル・画像・結果 JSON を再生成する。
+Python は依存導入済み環境で `QT_QPA_PLATFORM=offscreen` を設定し、`python -m unittest discover -s ai_temporary/tests -v` を実行する。実物素材の指定は実装計画書第5節に従う。`EVENT_SCENE_MASTER_ACCEPTANCE_OUTPUT` に出力フォルダを指定すると、通し試験の配布ファイル・画像・結果 JSON を再生成する。
 
 Unity で再実行する場合は、生成物一式を最小プロジェクトの `Assets/AcceptanceData/`、検証コードを `Assets/Editor/` に置く。Newtonsoft.Json の Editor 向け参照と Unity の Audio・ImageConversion モジュールを有効にして、上記バッチの入口を実行する。配布先のゲームでの実際の再生ランタイムと聴感検証は別プロジェクトの受け入れ範囲とする。
 
@@ -88,7 +88,7 @@ NVIDIA GeForce RTX 3060 Ti、Direct3D 12、ガンマ色空間で、`923×453` �
 
 50% フレームの全画素で RGB が 0% フレームの半分（整数切り捨て）に一致し、100% フレームは全画素の RGB が 0 だった。確認環境の構成では、人物とゲーム背景の両方に同じフェードが掛かることを確認した。
 
-[0%](../.acceptance/UnityContract/LiveEvidence/fade-000.png)・[50%](../.acceptance/UnityContract/LiveEvidence/fade-050.png)・[100%](../.acceptance/UnityContract/LiveEvidence/fade-100.png) の画像と [測定値](../.acceptance/UnityContract/LiveEvidence/measurements.json) を保存した。別の色空間やレンダーパイプライン、製品側の画面 UI との重ね順は今回の対象外。
+[0%](../ai_temporary/acceptance/UnityContract/LiveEvidence/fade-000.png)・[50%](../ai_temporary/acceptance/UnityContract/LiveEvidence/fade-050.png)・[100%](../ai_temporary/acceptance/UnityContract/LiveEvidence/fade-100.png) の画像と [測定値](../ai_temporary/acceptance/UnityContract/LiveEvidence/measurements.json) を保存した。別の色空間やレンダーパイプライン、製品側の画面 UI との重ね順は今回の対象外。
 
 ### 音声の実行とループ境界　DSP 出力まで確認済み
 
@@ -96,9 +96,9 @@ NVIDIA GeForce RTX 3060 Ti、Direct3D 12、ガンマ色空間で、`923×453` �
 - 再生中のまま `timeSamples` が `3,175,226` から `352` に戻ることを確認した。この Ogg に部分ループ点のタグは見つからず、今回はファイル全体のループを検証した。取得 PCM と原音の曲頭との相関は左チャンネルで約 `0.9992` だった。
 - 折り返し検出点の前後 50 ms には、ほぼ無音の区間が最長約 42.0 ms あった。原音の末尾 20 ms は無音で、曲頭 20 ms には信号がある。曲頭への折り返しは確認できたが、この素材を全曲ループしたときの間が聴感上許容できるか、クリックが聞こえるかは判定していない。測定値は DSP 出力の結果で、スピーカーから出た実音の測定値ではない。
 
-[Unity DSP の WAV](../.acceptance/UnityContract/LiveEvidence/unity-dsp.wav)、[時刻・再生位置ログ](../.acceptance/UnityContract/LiveEvidence/audio.csv)、[測定値](../.acceptance/UnityContract/LiveEvidence/measurements.json) を保存した。システム出力の録音は、使用中のモデルが音声入力に対応しておらず取得できなかった。出力デバイスからの聴感確認と、`LOOPSTART`・`LOOPLENGTH` や WAV の `smpl` を持つ素材の部分ループは残課題とする。
+[Unity DSP の WAV](../ai_temporary/acceptance/UnityContract/LiveEvidence/unity-dsp.wav)、[時刻・再生位置ログ](../ai_temporary/acceptance/UnityContract/LiveEvidence/audio.csv)、[測定値](../ai_temporary/acceptance/UnityContract/LiveEvidence/measurements.json) を保存した。システム出力の録音は、使用中のモデルが音声入力に対応しておらず取得できなかった。出力デバイスからの聴感確認と、`LOOPSTART`・`LOOPLENGTH` や WAV の `smpl` を持つ素材の部分ループは残課題とする。
 
-再現用コードは [Editor の入口](../tests/unity/UnityLiveAcceptanceDriver.cs) と [Play Mode の検証コンポーネント](../tests/unity/UnityLiveAcceptance.cs)。元の最小プロジェクトに Audio・IMGUI・ScreenCapture を有効にし、描画付きで入口を実行する。`LiveEvidence/ready.txt` の生成後に同フォルダへ `play.txt` を作成すると、音声試験を開始する。
+再現用コードは [Editor の入口](../ai_temporary/tests/unity/UnityLiveAcceptanceDriver.cs) と [Play Mode の検証コンポーネント](../ai_temporary/tests/unity/UnityLiveAcceptance.cs)。元の最小プロジェクトに Audio・IMGUI・ScreenCapture を有効にし、描画付きで入口を実行する。`LiveEvidence/ready.txt` の生成後に同フォルダへ `play.txt` を作成すると、音声試験を開始する。
 
 ## 追試記録　Unity の部分ループ
 
@@ -118,7 +118,7 @@ RetroMusicMaster のサンプル曲「宝箱」の複製に `loop_start = 1920`�
 2. 再生開始から **0.500 秒、3.700 秒、6.900 秒** の 3 箇所で、折り返しに短いクリック音や間が聞こえるかを確認する。プレーヤーがファイル全体をループした際の継ぎ目は試験箇所に含めない。
 3. 波形表示で確かめる場合は、WAV のフレーム **24,000、177,600、331,200** を境界に、直前と直後のサンプルを拡大する。
 
-再現時は BGM を差し替えた配布物を Unity 最小プロジェクトの `Assets/PartialData/` に、[検証コード](../tests/unity/UnityPartialLoopAcceptance.cs) を `Assets/` に配置する。Audio モジュールを有効にし、Newtonsoft.Json を Editor と Play Mode の両方から参照できるようにしたうえで、描画付きの Unity を `-executeMethod UnityPartialLoopDriver.Run` で起動する。プロジェクト直下の `PartialEvidence/` に Unity DSP の WAV と `unity.json` が生成される。[波形検証スクリプト](../tests/unity/analyze_partial_loop.py) に素材 WAV、`PartialEvidence/`、試聴 WAV の出力先を順に渡すと、照合結果の `analysis.json` と試聴 WAV を生成できる。
+再現時は BGM を差し替えた配布物を Unity 最小プロジェクトの `Assets/PartialData/` に、[検証コード](../ai_temporary/tests/unity/UnityPartialLoopAcceptance.cs) を `Assets/` に配置する。Audio モジュールを有効にし、Newtonsoft.Json を Editor と Play Mode の両方から参照できるようにしたうえで、描画付きの Unity を `-executeMethod UnityPartialLoopDriver.Run` で起動する。プロジェクト直下の `PartialEvidence/` に Unity DSP の WAV と `unity.json` が生成される。[波形検証スクリプト](../ai_temporary/tests/unity/analyze_partial_loop.py) に素材 WAV、`PartialEvidence/`、試聴 WAV の出力先を順に渡すと、照合結果の `analysis.json` と試聴 WAV を生成できる。
 
 ### ループ開始点の調整と再検証
 

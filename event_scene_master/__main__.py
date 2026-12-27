@@ -11,6 +11,7 @@ import sys
 from .assets import AssetError, PRODUCERS
 from .deploy import SharedCandidate, deploy, read_deployment
 from .original import SceneOriginal
+from .project_file import project_root
 from .storage import ProjectError, ProjectStore
 from .validation import ContractError
 
@@ -22,7 +23,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parse(argv):
     parser = _Parser(description="EventSceneMaster プロジェクト操作")
-    parser.add_argument("--project", type=Path, help="ゲームの作業ルート。editor だけは、省くと一覧から選ぶ")
+    parser.add_argument("--project", type=Path, help="制作プロジェクトのフォルダか、その管理ファイル（*.esm.json）。editor だけは、省くと一覧から選ぶ")
     parser.add_argument("--session", default=os.environ.get("EVENT_SCENE_MASTER_SESSION"),
                         help="session-start で返された作業トークン")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,7 +80,10 @@ def _parse(argv):
 
 
 def _run(args):
-    store = ProjectStore(args.project) if args.project else None
+    try:
+        store = ProjectStore(project_root(args.project)) if args.project else None
+    except ValueError as error:
+        raise ProjectError("project_file_invalid", str(error)) from error
     token = args.session
     match args.command:
         case "init":
@@ -138,13 +142,13 @@ def _run(args):
             try:
                 from .preview import run_preview
             except ImportError as error:
-                raise ProjectError("preview_unavailable", "requirements-preview.txt の PySide6 をインストールしてください。") from error
+                raise ProjectError("preview_unavailable", "PySide6 を読み込めません。setup.bat を実行してください。") from error
             return {"exitCode": run_preview(store, token)}
         case "editor":
             try:
                 from .editor import run_editor
             except ImportError as error:
-                raise ProjectError("editor_unavailable", "requirements-preview.txt の PySide6 をインストールしてください。") from error
+                raise ProjectError("editor_unavailable", "PySide6 を読み込めません。setup.bat を実行してください。") from error
             return {"exitCode": run_editor(store, initialize=args.initialize)}
     raise AssertionError(args.command)
 

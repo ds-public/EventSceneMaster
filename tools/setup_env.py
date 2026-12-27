@@ -1,0 +1,80 @@
+"""専用の Python 環境を作り、ライブラリを導入する。setup.bat から呼び出す。
+
+標準ライブラリだけで動かす。繰り返し実行でき、不足と版の違いだけを直す。
+"""
+
+import argparse
+import subprocess
+import sys
+import venv
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENVIRONMENT = ROOT / ".venv"
+PYTHON = (
+    ENVIRONMENT / "Scripts" / "python.exe"
+    if sys.platform == "win32"
+    else ENVIRONMENT / "bin" / "python"
+)
+MINIMUM_VERSION = (3, 13)
+
+# setup.bat を実行した Python と同じ版の環境だけを使い続ける
+VERSION_CHECK = f"import sys; sys.exit(sys.version_info[:2] != {sys.version_info[:2]})"
+LIBRARY_CHECK = "from PySide6 import QtMultimedia, QtWidgets"
+
+
+def _succeeds(code: str) -> bool:
+    try:
+        completed = subprocess.run(
+            [PYTHON, "-I", "-c", code],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def _pip_install(*arguments: str) -> bool:
+    # 利用者のフォルダに、キャッシュを残さない
+    options = ["--disable-pip-version-check", "--no-cache-dir"]
+    command = [PYTHON, "-I", "-m", "pip", "install", *options]
+    return subprocess.run([*command, *arguments], cwd=ROOT).returncode == 0
+
+
+def _prepare_environment() -> None:
+    if PYTHON.exists() and _succeeds(VERSION_CHECK):
+        print("既存の専用環境を使います。")
+        return
+    # Python の更新や削除で、動かない、または版が違う環境は作り直す
+    print("専用環境（.venv）を作ります。")
+    venv.create(ENVIRONMENT, clear=ENVIRONMENT.exists(), with_pip=True)
+
+
+def _install_required() -> bool:
+    print("必須ライブラリを導入します。初回は数分かかる場合があります。")
+    return _pip_install("-r", "requirements.txt") and _succeeds(LIBRARY_CHECK)
+
+
+def main() -> int:
+    argparse.ArgumentParser(prog="setup.bat", description="専用の Python 環境（.venv）を用意する").parse_args()
+    # pip の表示と順番が入れ替わらないようにする
+    sys.stdout.reconfigure(line_buffering=True)
+
+    if sys.version_info < MINIMUM_VERSION:
+        print("エラー: Python 3.13 以上が必要です。")
+        return 1
+    try:
+        _prepare_environment()
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"エラー: 専用環境を作れませんでした: {error}")
+        return 1
+    if not _install_required():
+        print("エラー: 必須ライブラリを導入できませんでした。")
+        return 1
+    print("準備が完了しました。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

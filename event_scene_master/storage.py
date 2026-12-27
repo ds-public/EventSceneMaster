@@ -15,6 +15,7 @@ from .original import SceneOriginal
 from .process_owner import process_identity
 from . import project_file, working
 from .project import asset_references, script_references, validate_project
+from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
 from .validation import ContractError, Diagnostic, DocumentKind, dump_document, load_document
 
 
@@ -110,20 +111,39 @@ class ProjectStore:
         with self._transaction() as db:
             self._project(db)
             self._authorize(self._session(db), token)
+            self._adopt_text_conversion(db)
             return self._write_project(**changes)
+
+    def _text_conversion(self, project: sqlite3.Row) -> str:
+        """名称変換の表への参照。以前の版で選び、まだ移していないものは ja、使わなければ none。"""
+        try:
+            reference = project_file.read_project(self.root).get("textConversion")
+        except ValueError:
+            # 管理ファイルが壊れていても原本は読めるようにし、共通名で表示する。理由は、保存のときに示す。
+            return "none"
+        return reference or (project["text_conversion"] if "text_conversion" in project.keys() else "none")
+
+    def _adopt_text_conversion(self, db: sqlite3.Connection) -> None:
+        """以前の版がデータベースに保存した選択を、プロジェクト内の表と、管理ファイルの参照に移す。"""
+        project = self._project(db)
+        if "text_conversion" not in project.keys() or project["text_conversion"] == "none":
+            return
+        if self._text_conversion(project) == project["text_conversion"]:
+            self._write_project(textConversion=create_text_conversion(self.root, project["text_conversion"]))
+        db.execute("UPDATE project SET text_conversion = 'none'")
 
     def initialize(self, width: int, height: int, text_conversion: str = "none",
                    name: str = "", memo: str = "") -> dict:
         """空のプロジェクトと初期設定を作成する。"""
         if any(type(value) is not int or value <= 0 for value in (width, height)):
             raise ProjectError("invalid_resolution", "想定解像度は正の整数で指定してください。")
-        if text_conversion not in {"none", "ja"}:
+        if text_conversion not in TEXT_CONVERSIONS:
             raise ProjectError("invalid_text_conversion", "名称変換を指定してください。")
         with self._transaction(create=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS project (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 width INTEGER NOT NULL, height INTEGER NOT NULL,
-                revision TEXT, manifest TEXT NOT NULL, text_conversion TEXT NOT NULL DEFAULT 'none')""")
+                revision TEXT, manifest TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS session (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 token TEXT NOT NULL, owner_pid INTEGER NOT NULL,
@@ -137,12 +157,11 @@ class ProjectStore:
                                       {"formatVersion": 1, "viewportPivot": {"x": 0.5, "y": 0}})
             self._initialize_contract(assets / "EventSceneAssets.json", DocumentKind.ASSETS,
                                       {"formatVersion": 1, "assets": {}})
-            if "text_conversion" not in {row["name"] for row in db.execute("PRAGMA table_info(project)")}:
-                db.execute("ALTER TABLE project ADD COLUMN text_conversion TEXT NOT NULL DEFAULT 'none'")
-            db.execute("INSERT INTO project (id, width, height, revision, manifest, text_conversion) "
-                       "VALUES (1, ?, ?, NULL, '[]', ?)", (width, height, text_conversion))
+            db.execute("INSERT INTO project (id, width, height, revision, manifest) "
+                       "VALUES (1, ?, ?, NULL, '[]')", (width, height))
             self._committed_assets(db)
-            self._write_project(name=name, memo=memo)
+            self._write_project(name=name, memo=memo,
+                                textConversion=create_text_conversion(self.root, text_conversion))
             return {"resolution": {"width": width, "height": height}, "revision": None}
 
     def _initialize_contract(self, path: Path, kind: DocumentKind, value: dict) -> None:
@@ -398,7 +417,7 @@ class ProjectStore:
             draft = self._draft(db, session) if session else {"scenes": self._committed(project), "assets": assets}
             return {
                 "resolution": {"width": project["width"], "height": project["height"]},
-                "textConversion": project["text_conversion"] if "text_conversion" in project.keys() else "none",
+                "textConversion": self._text_conversion(project),
                 "revision": project["revision"], "draft": session is not None,
                 "scenes": draft["scenes"],
                 "settings": load_document((self.events / "EventSceneSettings.json").read_bytes(),
@@ -655,6 +674,7 @@ class ProjectStore:
         self._publish(db, revision, manifest)
         db.execute("UPDATE asset_state SET payload = ? WHERE id = 1", (_json(assets),))
         # 書けなければ、保存全体を取り消す。
+        self._adopt_text_conversion(db)
         self._write_project()
         return {"revision": revision, **result}
 

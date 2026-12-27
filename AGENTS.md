@@ -1,8 +1,8 @@
 # EventSceneMaster
 
-EventSceneMaster は、ゲームのイベントシーンのスクリプトを作成するためのツールの開発プロジェクトである。機能概要や詳細仕様の文書は、開発リポジトリ直下の `/Documents` に格納する。
+EventSceneMaster は、ゲームのイベントシーンのスクリプトを作成するためのツールの開発プロジェクトである。機能概要や詳細仕様の文書は、開発リポジトリ直下の `documents/` に格納する。
 
-実装時は [正式仕様書](Documents/EventSceneMaster仕様書.md) を参照する。
+実装時は [正式仕様書](documents/EventSceneMaster仕様書.md) を参照する。
 
 ## 要件定義
 
@@ -53,12 +53,14 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
 
 ### 作業用プロジェクトのフォルダ構成
 
-ゲーム単位でルートフォルダを作成する。ルートフォルダは、EventSceneMaster の開発リポジトリの外に作ることを想定する。
+ゲーム単位でルートフォルダを作成する。ルートフォルダは、EventSceneMaster の開発リポジトリの外に作ることを想定する。見本の制作プロジェクトは `Samples/` の下に並べる（例: `Samples/EventScene/EventScene.esm.json`）。
 
 ```text
 {ゲーム名}/
 ├── {ゲーム名}.esm.json
 ├── .EventSceneMaster/
+├── TextConversion/             （名称変換を使う場合）
+│   └── ja.json
 └── EventScenes/
     ├── EventSceneSettings.json
     ├── EventSceneAssets/
@@ -72,7 +74,8 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
             └── {Scene_B}.json
 ```
 
-- `{ゲーム名}.esm.json` は、プロジェクトの管理ファイルとし、名前、説明、最後に保存した日時を保存する。プロジェクトは、起動時の選択画面で最近開いたものから選ぶか、新しく作る。
+- `{ゲーム名}.esm.json` は、プロジェクトの管理ファイルとし、名前、説明、名称変換の表への参照、最後に保存した日時を保存する。ツールは、このファイルを指定して制作プロジェクトを開く。プロジェクトは、起動時の選択画面で最近開いたものから選ぶか、新しく作る。
+- `TextConversion/` には、GUI に表示する命令名と引数名の表を置く。使う表は、管理ファイルの `textConversion` に、プロジェクトフォルダからの相対パスで記録する。デプロイには含めない。
 - `.EventSceneMaster/` には、エディタ専用の作業情報とイベントスクリプトの編集用原本を保存する。
 - `EventSceneSettings.json` には、ゲーム内の全イベントシーンに共通するランタイム向け設定を保存し、デプロイに含める。
 - `EventSceneAssets/` には、そのゲームのイベントシーンで使用する画像や音声などのアセットをまとめる。スクリプトは、個別のファイルパスを直接指定せず、`EventSceneAssets.json` の参照情報を経由してアセットを使用する。
@@ -135,6 +138,27 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
 2. 草案の完成後、正式な仕様書を作成する。
 3. 正式な仕様書の完成後、実装計画書を作成する。
 4. 実装し、テストする。
+
+## 起動用のバッチファイル
+
+- `setup.bat`: 専用の Python 環境（`.venv/`）を作り、`requirements.txt` のライブラリを導入する。PATH の Python 3.13 以上を使う。最初に 1 回と、Python の更新後、フォルダの移動後に実行する。ほかのバッチは、この環境だけを使う。
+- `esm.bat`: AI の操作用。`esm.bat --project <フォルダか *.esm.json> <コマンド>` で使い、結果を JSON で標準出力に返す。
+- `esm-gui.bat`: 人間の操作用。引数がなければ選択画面を開き、フォルダか `*.esm.json` を渡すとそのプロジェクトを開く。
+
+## フォルダの名前
+
+RetroSoundMaster などのほかのツールに揃える。
+
+- 利用者向けのフォルダは、単語の先頭を大文字にする（`Samples`）。
+- 開発用と内部用のフォルダは小文字にし、単語は `_` でつなぐ（`documents`、`ai_temporary`）。本体は、`src` を挟まずに `event_scene_master` へ置く。
+- `Manual/`、`ReleaseNote/`、ライセンスファイルは、人間から指示があるまで作らない。
+
+## 開発用のファイルの置き場所
+
+削除してもソフトウェアの動作に問題がない、AI の作業用のフォルダとファイルは、`ai_temporary/` に集める。
+
+- 自動試験（`ai_temporary/tests/`）は繰り返し使うため、Git で管理する。片付けるときも消さない。
+- 受け入れ検証の証跡は `ai_temporary/acceptance/` に置く。それ以外も含め、`tests/` のほかは Git で管理しない。
 
 ## 情報の保存先
 

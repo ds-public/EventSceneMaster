@@ -15,7 +15,7 @@ from shiboken6 import delete
 
 from event_scene_master import preferences, qt_dialogs, system_folder
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class SystemFolder(unittest.TestCase):

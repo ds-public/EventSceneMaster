@@ -1,10 +1,12 @@
 """プロジェクトの管理ファイルと、選択画面。"""
 
+import contextlib
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -18,9 +20,10 @@ from event_scene_master.__main__ import _parse, _run
 from event_scene_master.editor import EditorWindow, run_editor
 from event_scene_master.original import CommandRow, SceneOriginal
 from event_scene_master.preferences import preferences
-from event_scene_master.project_file import project_file, read_project, saved_at
+from event_scene_master.project_file import check, project_file, read_project, saved_at
 from event_scene_master.storage import ProjectError, ProjectStore
 from event_scene_master.system_folder import VARIABLE
+from event_scene_master.text_conversion import load_text_conversion
 
 
 class StartGui(unittest.TestCase):
@@ -99,6 +102,52 @@ class StartGui(unittest.TestCase):
         self.assertEqual([scene["scriptId"] for scene in store.inspect()["scenes"]], ["one"])
         self.assertEqual(file.read_text(encoding="utf-8"), "{")
 
+    def test_project_root_accepts_the_file(self):
+        root = self.make("Game", "森")
+        self.assertEqual(self.cli(root / "Game.esm.json", "inspect"), self.cli(root, "inspect"))
+        for name in ("Other.esm.json", "Missing/Missing.esm.json"):
+            with self.subTest(name), self.assertRaises(ProjectError):
+                self.cli(root / name, "status")
+
+    def test_text_conversion_belongs_to_the_project(self):
+        root = self.root / "Game"
+        root.mkdir()
+        self.cli(root, "init", "--width", "384", "--height", "216", "--text-conversion", "ja")
+        table = root / "TextConversion/ja.json"
+        table.write_text(json.dumps({"commands": {"Wait": "待つ"}, "arguments": {}}), encoding="utf-8")
+        reference = ProjectStore(root).inspect()["textConversion"]
+        self.assertEqual(load_text_conversion(root, reference), ({"Wait": "待つ"}, {}))
+        ProjectStore(root).describe(name="川")
+        self.assertEqual(read_project(root)["textConversion"], "TextConversion/ja.json")
+        self.assertIn("待つ", table.read_text(encoding="utf-8").encode().decode("unicode_escape"))
+        for wrong in ("../ja.json", "C:/ja.json"):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                check({"type": "EventSceneProject", "formatVersion": 1, "textConversion": wrong})
+
+    def test_former_text_conversion_is_moved_when_saved(self):
+        """以前の版は、選択をデータベースに保存し、表をツールのフォルダに置いていた。"""
+        root = self.make("Game")
+        store = ProjectStore(root)
+        with contextlib.closing(sqlite3.connect(store.database)) as db, db:
+            db.execute("ALTER TABLE project ADD COLUMN text_conversion TEXT NOT NULL DEFAULT 'none'")
+            db.execute("UPDATE project SET text_conversion = 'ja'")
+        self.assertEqual(store.inspect()["textConversion"], "ja")
+        self.assertEqual(load_text_conversion(root, "ja")[0]["Wait"], "時間待機")
+        self.assertFalse((root / "TextConversion").exists())
+        store.describe(name="森")
+        self.assertEqual(store.inspect()["textConversion"], "TextConversion/ja.json")
+        self.assertTrue((root / "TextConversion/ja.json").is_file())
+        self.assertEqual(read_project(root)["name"], "森")
+
+    def test_sample(self):
+        """元の見本を変えないよう、複製で確かめる。"""
+        root = self.root / "EventScene"
+        shutil.copytree(Path(__file__).resolve().parents[2] / "Samples/EventScene", root)
+        found = self.cli(root / "EventScene.esm.json", "inspect")
+        self.assertEqual(found["textConversion"], "TextConversion/ja.json")
+        self.assertEqual(load_text_conversion(root, found["textConversion"]), load_text_conversion(root, "ja"))
+        self.assertTrue(self.cli(root, "validate"))
+
     def test_commands(self):
         root = self.root / "Game"
         root.mkdir()
@@ -174,7 +223,8 @@ class StartGui(unittest.TestCase):
         made = self.root / "New_1"
         self.assertEqual(dialog.path, str(made))
         found = ProjectStore(made).inspect()
-        self.assertEqual((found["resolution"], found["textConversion"]), ({"width": 640, "height": 216}, "ja"))
+        self.assertEqual((found["resolution"], found["textConversion"]), ({"width": 640, "height": 216}, "TextConversion/ja.json"))
+        self.assertEqual(read_project(made)["textConversion"], "TextConversion/ja.json")
         picked = self.replace(patch.object(start.FileDialog, "getOpenFileName"))
         for file in ("New_1.esm.json", ".EventSceneMaster/Project.sqlite3"):
             dialog.path = None

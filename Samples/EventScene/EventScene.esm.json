@@ -2,5 +2,6 @@
 	"type": "EventSceneProject",
 	"formatVersion": 1,
 	"name": "見本",
+	"textConversion": "TextConversion/ja.json",
 	"savedAt": "2026-12-25T06:53:52Z"
 }

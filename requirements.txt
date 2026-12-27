@@ -1,0 +1,5 @@
+# -*- coding: utf-8 -*-
+# 必須ライブラリ。音声の再生（QtMultimedia）に Addons を使う
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+shiboken6==6.12.1
