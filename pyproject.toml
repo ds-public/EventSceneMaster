@@ -15,7 +15,7 @@ authors = [{ name = "DS-Works" }]
 include = ["event_scene_master", "event_scene_master.*"]
 
 [tool.setuptools.package-data]
-"event_scene_master" = ["default_text_conversion/*.json"]
+"event_scene_master" = ["default_text_conversion/*.json", "event_scene_master.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["ai_temporary/tests"]

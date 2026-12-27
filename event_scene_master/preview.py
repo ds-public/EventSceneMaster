@@ -11,12 +11,13 @@ from PySide6.QtWidgets import (
 )
 
 from .assets import AssetError, AssetLibrary
+from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_sprites import CompositeSprite
 from .runtime import EventRuntime, PlaybackError
 from .script import rgba
 from .text_conversion import Names
-from .theme import application
+from .theme import application, restore_theme
 
 
 MESSAGE_CHARACTERS_PER_SECOND = 30
@@ -569,6 +570,7 @@ class PreviewWindow(QWidget):
 def run_preview(store, token=None):
     """CLI から独立のプレビューウィンドウを起動する。"""
     app = application()
+    restore_theme(preferences())
     window = PreviewWindow(store, token)
     show_in_work_area(window)
     return app.exec()

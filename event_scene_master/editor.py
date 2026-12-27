@@ -32,7 +32,7 @@ from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
-from .theme import application, colors
+from .theme import THEME, THEMES, application, colors, current_theme, restore_theme, set_theme
 
 
 ITEM = Qt.ItemDataRole.UserRole
@@ -220,6 +220,30 @@ class EditorWindow(QWidget):
             self.backup_actions[minutes] = action
         menu.addSeparator()
         menu.addAction("閉じる", self.close)
+        menu = self.menu_bar.addMenu("表示")
+        group = QActionGroup(self)
+        self.theme_actions = {}
+        for name, (label, _) in THEMES.items():
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _, name=name: self.choose_theme(name))
+            group.addAction(action)
+            self.theme_actions[name] = action
+        self.theme_actions[current_theme()].setChecked(True)
+        # 部品の色が変わり終えてから、画面側で決めている色を付け直す
+        QApplication.styleHints().colorSchemeChanged.connect(self._theme_changed, Qt.ConnectionType.QueuedConnection)
+
+    def choose_theme(self, name):
+        """配色を変える。すべてのプロジェクトに共通。"""
+        set_theme(name)
+        self.keep_theme(name)
+
+    def keep_theme(self, name):
+        """次の起動でも同じ配色にする。run_editor で差し替える。"""
+
+    def _theme_changed(self):
+        self.theme_actions[current_theme()].setChecked(True)
+        self.refresh()
 
     def show_name(self):
         """タイトルバーと左上に、プロジェクトの名前を出す。"""
@@ -464,7 +488,8 @@ class EditorWindow(QWidget):
                 continue
             group = QTreeWidgetItem(tree, [ROLES[role]])
             group.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            group.setForeground(0, tree.palette().placeholderText())
+            # 配色を変えた直後は、一覧の側にまだ前の色が残っている
+            group.setForeground(0, QApplication.palette().placeholderText())
             for entry in entries:
                 item = QTreeWidgetItem(group, [entry["scriptId"]])
                 item.setData(0, ITEM, entry["scriptId"])
@@ -934,6 +959,7 @@ def run_editor(store=None, *, initialize=False):
                     raise
     # 個人の設定なので、プロジェクトではなくツールのフォルダに覚える。
     settings = preferences()
+    restore_theme(settings)
     root, notice = store.root if given else last(), ""
     while True:
         try:
@@ -952,6 +978,7 @@ def run_editor(store=None, *, initialize=False):
             continue
         remember(root)
         window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
+        window.keep_theme = lambda name: settings.setValue(THEME, name)
         show_in_work_area(window)
         code = app.exec()
         root, given, notice = window.next_root, False, ""

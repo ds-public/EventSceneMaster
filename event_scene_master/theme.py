@@ -1,15 +1,51 @@
-"""画面の配色。明暗は Windows の設定に従う。"""
+"""アプリケーションの用意と、画面の配色。明暗は、選ぶまでは Windows の設定に従う。"""
+
+import ctypes
+from pathlib import Path
+import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QIcon, QPalette
 from PySide6.QtWidgets import QApplication
+
+
+ICON = Path(__file__).with_name("event_scene_master.png")
+THEME = "theme"
+# 「表示」メニューの順。個人用の設定には名前を保存する
+THEMES = {"light": ("ライトモード", Qt.ColorScheme.Light), "dark": ("ダークモード", Qt.ColorScheme.Dark)}
+
+
+def restore_theme(settings):
+    """前に選んだ配色にする。選んでいなければ、Windows の設定に従う。"""
+    name = settings.value(THEME)
+    if name in THEMES:
+        set_theme(name)
+
+
+def set_theme(name):
+    QApplication.styleHints().setColorScheme(THEMES[name][1])
+
+
+def current_theme():
+    return "dark" if QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark else "light"
+
+
+def _separate_taskbar_button():
+    """タスクバーで Python と別のアプリとして扱わせ、窓のアイコンを表示させる。窓を作る前に行う。"""
+    if sys.platform == "win32":
+        # 失敗しても Python のアイコンになるだけなので、結果は確かめない
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p("EventSceneMaster.Gui"))
 
 
 def application():
     """アプリケーションを用意して返す。すでにあれば、それを使う。"""
+    if QApplication.instance() is None:
+        _separate_taskbar_button()
     app = QApplication.instance() or QApplication([])
     if not app.property("accentKept"):
         app.setProperty("accentKept", True)
+        # ダイアログにも同じアイコンが付くよう、アプリ全体に設定する
+        app.setWindowIcon(QIcon(str(ICON)))
         keep_accent()
         # 部品の色が変わり終えてから行う。
         app.styleHints().colorSchemeChanged.connect(keep_accent, Qt.ConnectionType.QueuedConnection)

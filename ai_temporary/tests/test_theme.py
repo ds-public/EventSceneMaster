@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPalette
 
 from event_scene_master import theme
@@ -35,6 +35,17 @@ class ThemeTests(unittest.TestCase):
 
     def test_light_uses_the_standard_palette(self):
         self.assertEqual(self.shown(Qt.ColorScheme.Light), [QPalette()])
+
+    def test_restore(self):
+        """選んだことがなければ、Windows の設定に従う。"""
+        for saved, expected in (("dark", ["dark"]), ("light", ["light"]), (None, []), ("壊れた値", [])):
+            with self.subTest(saved), patch.object(theme, "set_theme") as change:
+                theme.restore_theme(SimpleNamespace(value=lambda key: saved))
+                self.assertEqual([call.args[0] for call in change.call_args_list], expected)
+
+    def test_icon(self):
+        """画像がなくても QIcon は例外を出さないため、読めることを確かめる。"""
+        self.assertEqual(theme.application().windowIcon().availableSizes(), [QSize(32, 32)])
 
     def test_every_entrance_uses_the_same_application(self):
         self.assertIs(theme.application(), theme.application())

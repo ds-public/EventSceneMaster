@@ -525,6 +525,17 @@ class Editor(unittest.TestCase):
         self.editor._mask(False)
         self.assertTrue(self.editor.menu_bar.isEnabled())
 
+    def test_theme_menu(self):
+        menu = next(action.menu() for action in self.editor.menu_bar.actions() if action.text() == "表示")
+        self.assertEqual([action.text() for action in menu.actions()], ["ライトモード", "ダークモード"])
+        kept = []
+        self.editor.keep_theme = kept.append
+        with patch("event_scene_master.editor.set_theme") as change:
+            for action in menu.actions():
+                action.trigger()
+        self.assertEqual(kept, ["light", "dark"])
+        self.assertEqual([call.args[0] for call in change.call_args_list], kept)
+
     def test_no_backup_and_no_question_without_interval(self):
         self.editor.set_backup_interval(0)
         self.edit("控えない")
