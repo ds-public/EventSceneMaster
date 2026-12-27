@@ -14,6 +14,9 @@ import re
 ROOTS = {"sprite": "sprites", "particle": "sprites", "se": "sounds", "bgm": "sounds", "jingle": "sounds"}
 _SPRITE_TYPES = {"CompositeSprite": "sprite", "Particle": "particle"}
 _SOUND_SUFFIXES = {".wav", ".ogg"}
+# 音声ファイルには名前と説明が入らないため、同じ名前の制作データから読む。
+# RetroMusicMaster の曲のフォルダには音色の .rsm.json もあるため、曲を先に探す
+_SOUND_SOURCES = ".rmm.json", ".rsm.json"
 # 説明のうち、TIPS に示す行数
 _MEMO_LINES = 15
 
@@ -71,9 +74,15 @@ def relative_root(project: Path, folder: Path) -> str:
 
 
 def described(data) -> dict:
-    """SpriteMaster で付けた名前と説明。任意の項目で、以前のデータにはない。"""
+    """制作ツールで付けた名前と説明。任意の項目で、以前のデータにはない。"""
     data = data if isinstance(data, dict) else {}
     return {key: value if isinstance(value := data.get(key), str) else "" for key in ("name", "memo")}
+
+
+def shortened(memo: str) -> str:
+    """TIPS に示せる長さにした説明。"""
+    lines = memo.splitlines()
+    return "\n".join([*lines[:_MEMO_LINES], *["…"] * (len(lines) > _MEMO_LINES)])
 
 
 def titles(items: dict) -> dict:
@@ -86,8 +95,8 @@ def titles(items: dict) -> dict:
 
 def identity(key: str, item: dict) -> str:
     """名前で示した項目に添える、ID と説明。"""
-    lines = item["memo"].splitlines()
-    return "\n".join([f"ID: {key}", *lines[:_MEMO_LINES], *["…"] * (len(lines) > _MEMO_LINES)])
+    memo = shortened(item["memo"])
+    return f"ID: {key}\n{memo}" if memo else f"ID: {key}"
 
 
 class AssetLibrary:
@@ -97,6 +106,7 @@ class AssetLibrary:
         self.project = project
         self.shared = shared
         self._animations = {}
+        self._about = {}
 
     def root(self, name: str) -> Path:
         """ルートフォルダ（sprites か sounds）。"""
@@ -132,6 +142,17 @@ class AssetLibrary:
                 found = None
             self._animations[asset_id] = found
         return self._animations[asset_id]
+
+    def about(self, asset_id: str) -> dict:
+        """制作ツールで付けた名前と説明。ファイルが見つからなければ空。"""
+        if asset_id not in self._about:
+            try:
+                path = self.file(asset_id)
+                data = _read(path) if path.suffix.lower() == ".json" else _sound_source(path)
+            except (AssetError, OSError):
+                data = None
+            self._about[asset_id] = described(data)
+        return self._about[asset_id]
 
     def find(self, name: str) -> list[dict]:
         """ルートフォルダの中にある候補。
@@ -171,6 +192,17 @@ def _sprite(path: Path) -> dict | None:
     if not isinstance(data, dict) or data.get("type") not in _SPRITE_TYPES:
         return None
     return {"kind": _SPRITE_TYPES[data["type"]], **described(data)}
+
+
+def _sound_source(path: Path):
+    """音声と同じ名前の、制作データの中身。なければ None。"""
+    # RetroMusicMaster の見本は、曲のフォルダの中の output に音声を置く
+    folders = [path.parent, *[path.parent.parent] * (path.parent.name.lower() == "output")]
+    for folder in folders:
+        for suffix in _SOUND_SOURCES:
+            if (source := folder / f"{path.stem}{suffix}").is_file():
+                return _read(source)
+    return None
 
 
 def _read(path: Path):

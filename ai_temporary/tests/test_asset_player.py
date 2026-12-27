@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLabel
 
 from event_scene_master import tips
 from event_scene_master.asset_player import BASE, AssetPlayer
-from event_scene_master.assets import identity, titles
+from event_scene_master.assets import AssetLibrary, identity, titles
 from event_scene_master.editor import EditorWindow
 from event_scene_master.particles import ParticleEffect, draw, stream, travel
 from event_scene_master.system_folder import VARIABLE
@@ -264,6 +264,53 @@ class AnimationNamesTest(unittest.TestCase):
                 self.assertFalse(editor.player.isVisible())
             finally:
                 editor.close()
+
+    def test_asset_lists_show_the_memo(self):
+        """音声の説明は、隣の制作データから読む。"""
+        with TemporaryDirectory() as area, patch.dict(os.environ, {VARIABLE: str(Path(area) / ".system")}), \
+                patch.object(tips, "active", lambda: True):
+            root = Path(area)
+            store = project(root, script("A", row("PlayBgm", asset="曲"), row("PlaySe", asset="音"),
+                                         row("AddSprite", asset="actor", instance="役者")))
+            editor = EditorWindow(store, poll_interval=100000)
+            editor.show()
+            try:
+                def box(index):
+                    editor.refresh([index])
+                    return editor._form.controls["asset"]
+                # 制作データがなければ、入力欄の説明のままにする
+                usual = box(0).toolTip()
+                self.assertTrue(usual)
+                for path, memo in (("Sounds/曲.rsm.json", "音色の説明"), ("Sounds/曲.rmm.json", "静かな曲"),
+                                   ("Sounds/音.rsm.json", "短い音\n2 行目")):
+                    (root / path).write_text(json.dumps({"memo": memo}), encoding="utf-8")
+                describe(root / "Sprites/Actor/Actor.json", memo="立っている人")
+                for index, memo in enumerate(("静かな曲", "短い音\n2 行目", "立っている人")):
+                    choice = box(index)
+                    self.assertEqual(choice.toolTip(), memo)
+                    choice.showPopup()
+                    view = choice.view()
+                    view.entered.emit(view.model().index(choice.currentIndex(), 0))
+                    label = view.window().findChild(QLabel, "tips", Qt.FindChildOption.FindDirectChildrenOnly)
+                    self.assertEqual((label.isVisible(), label.text()), (True, memo))
+                    choice.hidePopup()
+                # 壊れた制作データでも、選べるままにする
+                (root / "Sounds/曲.rmm.json").write_text("{", encoding="utf-8")
+                self.assertEqual(box(0).toolTip(), usual)
+                self.assertFalse(editor.dirty)
+            finally:
+                editor.close()
+
+    def test_sound_in_output_folder(self):
+        with TemporaryDirectory() as area:
+            root = Path(area) / "sounds/song"
+            (root / "output").mkdir(parents=True)
+            (root / "output/song.ogg").write_bytes(b"")
+            (root / "song.rmm.json").write_text(json.dumps({"name": "曲名", "memo": "説明"}), encoding="utf-8")
+            library = AssetLibrary(Path(area), {"roots": {"sounds": "sounds"}, "assets": {
+                "曲": {"kind": "bgm", "path": "song/output/song.ogg"}, "なし": {"kind": "se", "path": "x.wav"}}})
+            self.assertEqual(library.about("曲"), {"name": "曲名", "memo": "説明"})
+            self.assertEqual(library.about("なし"), {"name": "", "memo": ""})
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .asset_player import AssetPlayer
-from .assets import ROOTS, AssetError, AssetLibrary, identity, titles
+from .assets import ROOTS, AssetError, AssetLibrary, identity, shortened, titles
 from .backup import drop_backup, read_backup, write_backup
 from .commands import COMMANDS
 from .deploy import deploy
@@ -592,6 +592,7 @@ class EditorWindow(QWidget):
         match kind:
             case "asset":
                 names = sorted(name for name, item in shared["assets"].items() if item["kind"] in parameter.kinds)
+                return [(name, name, shortened(self.library.about(name)["memo"])) for name in names]
             case "effect":
                 return [(name, item["name"]) for name, item in shared["effects"].items()]
             case "script":
