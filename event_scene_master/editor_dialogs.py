@@ -15,6 +15,7 @@ from .preview import PreviewCanvas
 from .qt_dialogs import FileDialog
 from .script import MOTIONS, rgba
 from .text_conversion import Names, check_names, common_names
+from .tips import put, put_tabs
 
 KIND_LABELS = {"sprite": "スプライト", "particle": "パーティクル", "se": "SE", "bgm": "BGM", "jingle": "Jingle"}
 MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges": "外側から", "left": "左から", "right": "右から",
@@ -31,7 +32,7 @@ def confirm(parent, title, text):
 class _Dialog(QDialog):
     """下に理由とボタンを置く画面。apply が文字列を返したら、閉じずに理由を示す。"""
 
-    accept_text = "決定"
+    accept_text, accept_tip = "決定", "この内容を反映します。保存するまで、ファイルは変わりません"
 
     def __init__(self, parent, title):
         super().__init__(parent)
@@ -43,8 +44,8 @@ class _Dialog(QDialog):
         self.notice.setStyleSheet("color: #D9534F;")
         self.layout_.addWidget(self.notice)
         buttons = QDialogButtonBox()
-        buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole)
+        put(buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole), self.accept_tip)
+        put(buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole), "何も変えずに閉じます（Esc）")
         buttons.accepted.connect(self.finish)
         buttons.rejected.connect(self.reject)
         self.layout_.addWidget(buttons)
@@ -67,8 +68,10 @@ class ScriptSettings(_Dialog):
         self.resize(420, 0)
         form = QFormLayout()
         self.name = QLineEdit(script_id or "", placeholderText="例: 森への旅立ち")
+        put(self.name, "スクリプトの名前。変えると、このスクリプトを使う命令も変わります")
         form.addRow("ID", self.name)
         self.event = QCheckBox("イベントの起点にする（ゲームから直接始める）")
+        put(self.event, "ゲームから始められるスクリプトにします。ほかのスクリプトからだけ使うものは外します")
         self.event.setChecked(script_id in document.shared["events"])
         form.addRow(self.event)
         self.layout_.addLayout(form)
@@ -99,7 +102,8 @@ class RootSettings(_Dialog):
         self.boxes = {}
         for name, label in (("sprites", "スプライトとパーティクル"), ("sounds", "SE、BGM、Jingle")):
             box = self.boxes[name] = QLineEdit(self.roots[name], readOnly=True, placeholderText="決まっていません")
-            button = QPushButton("選ぶ…")
+            put(box, "素材のルートフォルダ。プロジェクトのフォルダから見た相対パスです")
+            button = put(QPushButton("選ぶ…"), f"{label}を置いたフォルダを選びます")
             button.clicked.connect(lambda _, name=name: self.pick(name))
             row = QHBoxLayout()
             row.addWidget(box, 1)
@@ -126,7 +130,7 @@ class RootSettings(_Dialog):
 class AssetPicker(_Dialog):
     """ルートフォルダにある候補から選んで登録する。複数を選ぶと、ファイルの名前を ID にする。"""
 
-    accept_text = "登録する"
+    accept_text, accept_tip = "登録する", "選んだ素材を一覧に加えます。素材のファイルは複製しません"
 
     def __init__(self, parent, document, project, root, kind):
         super().__init__(parent, f"{KIND_LABELS[kind]}の登録")
@@ -136,8 +140,9 @@ class AssetPicker(_Dialog):
         found = library.find(root)
         self.layout_.addWidget(QLabel(f"素材のフォルダ: {library.root(root)}", wordWrap=True))
         self.search = QLineEdit(placeholderText="名前で絞り込む", clearButtonEnabled=True)
+        put(self.search, "ファイルの名前の一部を入力すると、候補を絞り込みます")
         self.layout_.addWidget(self.search)
-        self.list = QListWidget()
+        self.list = put(QListWidget(), "Ctrl か Shift を押しながら選ぶと、まとめて登録できます")
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         for item in found:
             text = item["path"] + ("　［パーティクル］" if item.get("kind") == "particle" else "")
@@ -148,7 +153,7 @@ class AssetPicker(_Dialog):
             self.list.addItem(row)
         self.layout_.addWidget(self.list, 1)
         form = QFormLayout()
-        self.name = QLineEdit()
+        self.name = put(QLineEdit(), "命令で素材を選ぶときの名前", "複数を選んだときは、ファイルの名前を使います")
         form.addRow("ID", self.name)
         self.layout_.addLayout(form)
         self.finish_layout()
@@ -204,12 +209,13 @@ class AssetSettings(_Dialog):
         root = ROOTS[entry["kind"]]
         form = QFormLayout()
         self.layout_.addLayout(form)
-        self.name = QLineEdit(asset_id)
+        self.name = put(QLineEdit(asset_id), "素材の名前。変えると、この素材を使う命令も変わります")
         form.addRow("ID", self.name)
         self.kind = QComboBox()
         for kind in (entry["kind"],) if root == "sprites" else (kind for kind, item in ROOTS.items() if item == root):
             self.kind.addItem(KIND_LABELS[kind], kind)
         self.kind.setCurrentIndex(self.kind.findData(entry["kind"]))
+        put(self.kind, "素材の種別。音声は SE、BGM、Jingle から選びます")
         form.addRow("種別", self.kind)
         self.path = QComboBox()
         self.path.addItem(entry["path"], entry["path"])
@@ -219,6 +225,7 @@ class AssetSettings(_Dialog):
                     self.path.addItem(item["path"], item["path"])
         except AssetError:
             pass  # ルートフォルダがなくても、ID と種別は変えられる
+        put(self.path, "使うファイル。素材のフォルダにあるものから選びます")
         form.addRow("ファイル", self.path)
         self.finish_layout()
 
@@ -273,6 +280,8 @@ class ColorInput(QWidget):
             slider.valueChanged.connect(box.setValue)
             box.valueChanged.connect(slider.setValue)
             box.valueChanged.connect(self._edited)
+            for control in (slider, box):
+                put(control, "不透明度。0 で透明、255 で不透明です" if label == "不透明度" else f"{label}の強さ")
             row = QHBoxLayout()
             row.addWidget(slider, 1)
             row.addWidget(box)
@@ -312,14 +321,14 @@ class EffectEditor(QDialog):
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
         layout.addLayout(left)
-        self.list = QListWidget()
+        self.list = put(QListWidget(), "登録した画面演出。選ぶと、右側で編集できます")
         self.list.setFixedWidth(210)
         self.list.currentItemChanged.connect(lambda item, _: self.select(item.data(ITEM) if item else None))
         left.addWidget(self.list, 1)
         row = QHBoxLayout()
         left.addLayout(row)
-        for text, action in (("追加", self.add), ("削除", self.remove)):
-            button = QPushButton(text, autoDefault=False)
+        for text, action, tip in (("追加", self.add, "新しい画面演出を加えます"), ("削除", self.remove, "選んでいる画面演出を消します。使用中のものは消せません")):
+            button = put(QPushButton(text, autoDefault=False), tip)
             button.clicked.connect(lambda _, run=action: run())
             row.addWidget(button)
         right = QVBoxLayout()
@@ -328,23 +337,23 @@ class EffectEditor(QDialog):
         right.addWidget(self.form)
         form = QFormLayout(self.form)
         form.setContentsMargins(0, 0, 0, 0)
-        self.id = QLineEdit()
+        self.id = put(QLineEdit(), "スクリプトから参照する名前。変えると、使っている命令も変わります")
         self.id.editingFinished.connect(self.rename)
         form.addRow("ID（スクリプトで使う）", self.id)
-        self.name = QLineEdit()
+        self.name = put(QLineEdit(), "命令の入力欄と、この一覧に表示する名前")
         self.name.textEdited.connect(self.edited)
         form.addRow("名前（画面に表示する）", self.name)
-        self.memo = QLineEdit()
+        self.memo = put(QLineEdit(), "用途などの覚え書き。一覧でマウスを止めると表示します")
         self.memo.textEdited.connect(self.edited)
         form.addRow("メモ", self.memo)
         self.color = ColorInput(self.edited)
         form.addRow("塗りつぶす色", self.color)
-        self.motion = QComboBox()
+        self.motion = put(QComboBox(), "色が画面を覆っていく動き")
         for key, label in MOTION_LABELS.items():
             self.motion.addItem(label, key)
         self.motion.activated.connect(self.edited)
         form.addRow("動き", self.motion)
-        self.duration = QDoubleSpinBox(decimals=2, maximum=600, singleStep=0.1, suffix=" 秒")
+        self.duration = put(QDoubleSpinBox(decimals=2, maximum=600, singleStep=0.1, suffix=" 秒"), "動きが終わるまでの時間。0 なら、すぐに切り替わります")
         self.duration.valueChanged.connect(self.edited)
         form.addRow("再生時間", self.duration)
         self.canvas = PreviewCanvas(resolution["width"], resolution["height"])
@@ -356,12 +365,12 @@ class EffectEditor(QDialog):
         right.addLayout(row)
         self.play_buttons = []
         for text, direction in (("画面を隠す", "hide"), ("画面を見せる", "show")):
-            button = QPushButton("▶ " + text, autoDefault=False)
+            button = put(QPushButton("▶ " + text, autoDefault=False), f"「{text}」の向きで、上の画面に再生します", "画面演出を選んでいません")
             button.clicked.connect(lambda _, direction=direction: self.play(direction))
             row.addWidget(button)
             self.play_buttons.append(button)
         row.addStretch()
-        close = QPushButton("閉じる", autoDefault=False)
+        close = put(QPushButton("閉じる", autoDefault=False), "この画面を閉じます。変更は、編集中の内容に反映済みです")
         close.clicked.connect(self.accept)
         row.addWidget(close)
         self.timer = QTimer(self, interval=16)
@@ -471,7 +480,7 @@ class EffectEditor(QDialog):
 class NameEditor(_Dialog):
     """命令、入力パラメータ、選択肢の、個別名の表。結果は names。"""
 
-    accept_text = "保存する"
+    accept_text, accept_tip = "保存する", "表示名を、直ちにファイルへ保存します"
 
     def __init__(self, parent, names, save):
         super().__init__(parent, "命令の名前")
@@ -487,7 +496,7 @@ class NameEditor(_Dialog):
             common = common_names()[section]
             # 知らない名前は、別の版のものとして、消さずに残す
             self.extra[section] = {key: item for key, item in names.data[section].items() if key not in common}
-            table = self.tables[section] = QTableWidget(len(common), 2)
+            table = self.tables[section] = put(QTableWidget(len(common), 2), "右の列をダブルクリックすると、表示名を変えられます")
             table.setHorizontalHeaderLabels(["共通名", "表示名"])
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             table.verticalHeader().hide()
@@ -497,6 +506,7 @@ class NameEditor(_Dialog):
                 table.setItem(row, 0, fixed)
                 table.setItem(row, 1, QTableWidgetItem(names.data[section].get(key, "")))
             tabs.addTab(table, label)
+        put_tabs(tabs.tabBar(), ("命令の表示名", "命令の入力欄の表示名", "入力欄で選ぶ項目の表示名"))
         self.finish_layout()
 
     def apply(self):

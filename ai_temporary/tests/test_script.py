@@ -95,6 +95,7 @@ class Script(unittest.TestCase):
             self.assertTrue(callable(getattr(EventRuntime, command.id)))
             for parameter in command.parameters:
                 self.assertTrue(hasattr(Checker, "_" + parameter.type), parameter)
+                self.assertTrue(parameter.description, (command.id, parameter.name))
         common = common_names()
         self.assertEqual(set(common["commands"]), set(names["commands"]))
         self.assertEqual(set(common["parameters"]), set(names["parameters"]))

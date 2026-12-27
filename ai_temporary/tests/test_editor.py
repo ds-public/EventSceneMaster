@@ -23,6 +23,7 @@ from event_scene_master.preview import show_in_work_area
 from event_scene_master.script_table import LABEL, MEMO, CommandPicker
 from event_scene_master.storage import ProjectStore
 from event_scene_master.system_folder import VARIABLE
+from event_scene_master.theme import colors
 from runtime_support import project, row, script, wav
 
 
@@ -375,6 +376,9 @@ class Editor(unittest.TestCase):
         editor.tabs.setCurrentIndex(0)
         editor.asset_list.setCurrentRow(0)
         self.assertFalse(editor.picture.pixmap().isNull())
+        image = editor.picture.grab().toImage()
+        self.assertEqual({image.pixelColor(4, 4).name(), image.pixelColor(12, 4).name()},
+                         {colors()["checker"], colors()["checker_back"]})
 
     def test_roots_are_saved_as_relative_paths(self):
         (self.root / "別の素材").mkdir()
@@ -527,11 +531,11 @@ class Editor(unittest.TestCase):
 
     def test_theme_menu(self):
         menu = next(action.menu() for action in self.editor.menu_bar.actions() if action.text() == "表示")
-        self.assertEqual([action.text() for action in menu.actions()], ["ライトモード", "ダークモード"])
+        self.assertEqual([action.text() for action in menu.actions()], ["ライトモード", "ダークモード", "", "TIPS を表示"])
         kept = []
         self.editor.keep_theme = kept.append
         with patch("event_scene_master.editor.set_theme") as change:
-            for action in menu.actions():
+            for action in menu.actions()[:2]:
                 action.trigger()
         self.assertEqual(kept, ["light", "dark"])
         self.assertEqual([call.args[0] for call in change.call_args_list], kept)

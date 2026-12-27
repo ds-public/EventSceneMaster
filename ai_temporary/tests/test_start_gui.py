@@ -199,8 +199,8 @@ class StartGui(unittest.TestCase):
         rows = [dialog.rows.item(i) for i in range(2)]
         self.assertEqual([row.data(start.PARTS)[0] for row in rows], ["二", "一"])
         self.assertEqual(dialog.path, str(two))
-        self.assertIn("&lt;b&gt;次", rows[1].toolTip())
-        self.assertEqual(rows[0].toolTip().count("<br>"), start.MEMO_LINES)
+        self.assertIn("<b>次", rows[1].toolTip())
+        self.assertEqual(rows[0].toolTip().count("\n"), start.MEMO_LINES)
 
         def fill(opened):
             opened.name.setText(" ")

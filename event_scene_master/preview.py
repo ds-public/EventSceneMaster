@@ -18,6 +18,7 @@ from .runtime import EventRuntime, PlaybackError
 from .script import rgba
 from .text_conversion import Names
 from .theme import application, restore_theme
+from .tips import put, put_borders, restore_tips
 
 
 MESSAGE_CHARACTERS_PER_SECOND = 30
@@ -314,7 +315,7 @@ class ValueTable(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(QLabel("外部の値（台詞の %名前% に入る）"))
-        self.table = QTableWidget(0, 2)
+        self.table = put(QTableWidget(0, 2), "ダブルクリックすると、名前と値を変えられます")
         self.table.setHorizontalHeaderLabels(["名前", "値"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().hide()
@@ -324,8 +325,8 @@ class ValueTable(QWidget):
         layout.addWidget(self.notice)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
-        for text, action in (("追加", self.add), ("削除", self.remove)):
-            button = QPushButton(text)
+        for text, action, tip in (("追加", self.add, "名前と値の組を加えます"), ("削除", self.remove, "選んでいる組を消します")):
+            button = put(QPushButton(text), tip)
             button.clicked.connect(lambda _, run=action: run())
             buttons.addWidget(button)
         buttons.addStretch()
@@ -396,15 +397,15 @@ class PreviewWindow(QWidget):
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.scripts = QComboBox()
+        self.scripts = put(QComboBox(), "再生するスクリプト。イベントの起点が先に並びます")
         controls.addWidget(self.scripts, 1)
-        self.play_button = QPushButton("再生")
+        self.play_button = put(QPushButton("再生"), "選んだスクリプトを、先頭から再生します", "スクリプトがありません")
         self.play_button.clicked.connect(lambda: self.play())
         controls.addWidget(self.play_button)
-        stop = QPushButton("停止")
+        stop = put(QPushButton("停止"), "再生をやめて、画面を片付けます")
         stop.clicked.connect(self.stop)
         controls.addWidget(stop)
-        self.next_button = QPushButton("次へ")
+        self.next_button = put(QPushButton("次へ"), "メッセージを送ります。画面のクリック、Enter、Space でも送れます", "メッセージを表示していません")
         self.next_button.setEnabled(False)
         self.next_button.clicked.connect(self.acknowledge)
         controls.addWidget(self.next_button)
@@ -419,6 +420,7 @@ class PreviewWindow(QWidget):
         split.addWidget(self.values)
         split.setStretchFactor(0, 1)
         split.setSizes([860, 240])
+        put_borders(split)
         layout.addWidget(split, 1)
         self.result_text = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.result_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -570,7 +572,9 @@ class PreviewWindow(QWidget):
 def run_preview(store, token=None):
     """CLI から独立のプレビューウィンドウを起動する。"""
     app = application()
-    restore_theme(preferences())
+    settings = preferences()
+    restore_theme(settings)
+    restore_tips(settings)
     window = PreviewWindow(store, token)
     show_in_work_area(window)
     return app.exec()

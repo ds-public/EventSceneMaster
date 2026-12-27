@@ -5,10 +5,10 @@ from pathlib import Path
 import sqlite3
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -33,6 +33,7 @@ from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
 from .theme import THEME, THEMES, application, colors, current_theme, restore_theme, set_theme
+from .tips import SETTING, SWITCH, Tips, put, put_borders, put_menu_bar, put_tabs, restore_tips, watch
 
 
 ITEM = Qt.ItemDataRole.UserRole
@@ -43,6 +44,30 @@ TABS = (("スプライト", ("sprite", "particle")), ("SE", ("se",)), ("BGM", ("
 THUMBNAIL = 110
 # バックアップの間隔（分）の選択肢と、既定。0 はバックアップしない。
 BACKUP_INTERVALS, DEFAULT_BACKUP_INTERVAL = (0, 5, 10, 30, 60), 10
+NOT_CHOSEN = "行を選んでいません"
+MENU_TIPS = {
+    "ファイル": "プロジェクトの選択、保存、デプロイ", "プロジェクトを開く…": "最近開いたプロジェクトから選びます。新しく作ることもできます",
+    "プロジェクトを保存": "変更をファイルに保存します（Ctrl + S）", "デプロイ": "ゲームで読み込むファイルを出力します。先に、変更を保存します",
+    "バックアップ間隔": "保存していない変更を、異常終了に備えて残す間隔",
+    "無し": "バックアップを取りません。プロジェクトを開いた直後に、読み込むかも尋ねません",
+    **{f"{minutes} 分": f"保存していない変更があれば、{minutes} 分ごとにバックアップを取ります" for minutes in BACKUP_INTERVALS if minutes},
+    "閉じる": "この画面を閉じます。保存していない変更があれば、保存するか尋ねます",
+    "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
+}
+
+
+class _Picture(QLabel):
+    """素材の見本。透明な部分が分かるよう、画像の下を市松模様にする。"""
+
+    def paintEvent(self, event):
+        if not self.pixmap().isNull():
+            tint, painter, side = colors(), QPainter(self), 8
+            painter.fillRect(self.rect(), QColor(tint["checker"]))
+            for y in range(0, self.height(), side):
+                for x in range(y // side % 2 * side, self.width(), side * 2):
+                    painter.fillRect(x, y, side, side, QColor(tint["checker_back"]))
+            painter.end()
+        super().paintEvent(event)
 
 
 class EditorWindow(QWidget):
@@ -78,14 +103,14 @@ class EditorWindow(QWidget):
         return self.document.dirty
 
     def _buttons(self, layout, *items):
-        """items は (表示, 処理) か、区切りの None。{処理: ボタン} を返す。"""
+        """items は (表示, 処理, 説明, 使えないときの理由) か、区切りの None。{処理: ボタン} を返す。"""
         found = {}
         for item in items:
             if item is None:
                 layout.addSpacing(12)
                 continue
             text, action, *tip = item
-            button = QPushButton(text, toolTip=tip[0] if tip else "")
+            button = put(QPushButton(text), *tip)
             button.clicked.connect(lambda _, run=action: run())
             layout.addWidget(button)
             found[action] = button
@@ -101,10 +126,13 @@ class EditorWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         layout.addLayout(bar)
-        self._buttons(bar, ("画面演出…", self.edit_effects), ("命令の名前…", self.edit_names), ("素材のフォルダ…", self.edit_roots))
+        self._buttons(bar, ("画面演出…", self.edit_effects, "暗転など、画面全体の演出を作り、試し再生します"),
+                      ("命令の名前…", self.edit_names, "この画面に表示する、命令や入力欄の名前を変えます"),
+                      ("素材のフォルダ…", self.edit_roots, "スプライトと音声を置いたフォルダを決めます"))
         bar.addStretch()
-        self.save_button = self._buttons(bar, ("保存", self.save, "Ctrl + S"), ("デプロイ", self.export), None)[self.save]
-        self.play_button = self._buttons(bar, ("▶ 再生", lambda: self.preview(start=True), "選んでいるスクリプトを、先頭から再生します")).popitem()[1]
+        self.save_button = self._buttons(bar, ("保存", self.save, MENU_TIPS["プロジェクトを保存"], "保存していない変更がありません"),
+                                         ("デプロイ", self.export, MENU_TIPS["デプロイ"]), None)[self.save]
+        self.play_button = self._buttons(bar, ("▶ 再生", lambda: self.preview(start=True), "選んでいるスクリプトを、先頭から再生します。保存していない変更も反映します", "スクリプトがありません")).popitem()[1]
         split = QSplitter()
         layout.addWidget(split, 1)
         split.addWidget(self._side())
@@ -113,14 +141,18 @@ class EditorWindow(QWidget):
         split.addWidget(self.scroll)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 960, 350])
+        put_borders(split)
         foot = QHBoxLayout()
         layout.addLayout(foot)
-        self.problem_line = QPushButton(flat=True, toolTip="次の問題のある行へ移ります")
+        self.problem_line = put(QPushButton(flat=True), "次の問題のある行へ移ります", "問題のある行がありません")
         self.problem_line.clicked.connect(lambda: self.next_problem())
         foot.addWidget(self.problem_line)
         self.status_line = QLabel()
         self.status_line.setWordWrap(True)
         foot.addWidget(self.status_line, 1)
+        self.tips_box = put(QCheckBox("TIPS", checked=Tips.enabled, focusPolicy=Qt.FocusPolicy.NoFocus), SWITCH)
+        self.tips_box.clicked.connect(self.set_tips)
+        foot.addWidget(self.tips_box)
         self.mask = QLabel("AIが作業中です", self, alignment=Qt.AlignmentFlag.AlignCenter)
         self.mask.setStyleSheet("background-color: rgba(16, 22, 34, 195); color: white; font-size: 22px;")
         self.mask.hide()
@@ -131,16 +163,19 @@ class EditorWindow(QWidget):
         layout = QVBoxLayout(top)
         layout.setContentsMargins(0, 0, 0, 0)
         self.project_name = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
+        watch(self.project_name)
         layout.addWidget(self.project_name)
         self.script_list = QTreeWidget(headerHidden=True)
-        self.script_list.setToolTip("チェックを外したスクリプトは、デプロイに含めません")
+        put(self.script_list, "チェックを外したスクリプトは、デプロイに含めません")
         self.script_list.currentItemChanged.connect(self._script_selected)
         self.script_list.itemChanged.connect(self._deploy_changed)
         self.script_list.itemDoubleClicked.connect(lambda item, _: item.data(0, ITEM) and self.script_settings())
         layout.addWidget(self.script_list)
         row = QHBoxLayout()
         layout.addLayout(row)
-        self.script_buttons = self._buttons(row, ("追加", self.new_script), ("設定", self.script_settings), ("削除", self.remove_script))
+        self.script_buttons = self._buttons(row, ("追加", self.new_script, "新しいスクリプトを作ります"),
+                                            ("設定", self.script_settings, "選んでいるスクリプトの ID と、イベントの起点にするかを決めます", "スクリプトを選んでいません"),
+                                            ("削除", self.remove_script, "選んでいるスクリプトを消します", "スクリプトを選んでいません"))
         row.addStretch()
         side.addWidget(top)
         bottom = QWidget()
@@ -149,24 +184,28 @@ class EditorWindow(QWidget):
         self.tabs = QTabBar(expanding=False)
         for label, _ in TABS:
             self.tabs.addTab(label)
+        put_tabs(self.tabs, ("登録した複合スプライトとパーティクル", "登録した効果音", "登録した BGM", "登録した短い曲"))
         self.tabs.currentChanged.connect(lambda _: self._show_assets())
         layout.addWidget(self.tabs)
-        self.asset_list = QListWidget()
+        self.asset_list = put(QListWidget(), "登録した素材。ダブルクリックで設定を開きます")
         self.asset_list.currentItemChanged.connect(lambda *_: self._show_asset())
         self.asset_list.itemDoubleClicked.connect(lambda _: self.asset_settings())
         layout.addWidget(self.asset_list, 1)
-        self.picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.picture = _Picture(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.picture.setFixedHeight(THUMBNAIL + 6)
         layout.addWidget(self.picture)
-        self.listen_button = QPushButton("▶ 試聴")
+        self.listen_button = put(QPushButton("▶ 試聴"), "選んでいる音声を再生します。もう一度押すと止まります", "素材を選んでいません")
         self.listen_button.clicked.connect(lambda: self.listen())
         layout.addWidget(self.listen_button)
         row = QHBoxLayout()
         layout.addLayout(row)
-        self.asset_buttons = self._buttons(row, ("登録", self.add_asset), ("設定", self.asset_settings), ("削除", self.remove_asset))
+        self.asset_buttons = self._buttons(row, ("登録", self.add_asset, "素材のフォルダにあるファイルを、使えるようにします"),
+                                           ("設定", self.asset_settings, "選んでいる素材の ID、種別、ファイルを変えます", "素材を選んでいません"),
+                                           ("削除", self.remove_asset, "選んでいる素材の登録を消します。ファイルは消しません", "素材を選んでいません"))
         row.addStretch()
         side.addWidget(bottom)
         side.setSizes([380, 420])
+        put_borders(side)
         self.audio, self._listening = QtAudio(self), False
         return side
 
@@ -177,19 +216,25 @@ class EditorWindow(QWidget):
         row = QHBoxLayout()
         layout.addLayout(row)
         up, down = lambda: self.move_rows(-1), lambda: self.move_rows(1)
-        items = (("命令を追加", self.add_row, "Insert"), ("削除", self.remove_rows, "Delete"), None,
-                 ("上へ", up, "Alt + ↑"), ("下へ", down, "Alt + ↓"), None,
-                 ("コピー", self.copy_rows, "Ctrl + C"), ("貼り付け", self.paste_rows, "Ctrl + V"), None,
-                 ("元に戻す", self.undo, "Ctrl + Z"), ("やり直し", self.redo, "Ctrl + Y"))
-        self.row_buttons = self._buttons(row, *items)
+        items = (("命令を追加", self.add_row, "Insert", "命令を選び、選んでいる行の下に加えます", "スクリプトがありません"),
+                 ("削除", self.remove_rows, "Delete", "選んでいる行を消します", NOT_CHOSEN), None,
+                 ("上へ", up, "Alt + ↑", "選んでいる行を 1 つ上へ移します", NOT_CHOSEN),
+                 ("下へ", down, "Alt + ↓", "選んでいる行を 1 つ下へ移します", NOT_CHOSEN), None,
+                 ("コピー", self.copy_rows, "Ctrl + C", "選んでいる行をコピーします", NOT_CHOSEN),
+                 ("貼り付け", self.paste_rows, "Ctrl + V", "コピーした行を、選んでいる行の下に加えます"), None,
+                 ("元に戻す", self.undo, "Ctrl + Z", "直前の変更を取り消します", "取り消せる変更がありません"),
+                 ("やり直し", self.redo, "Ctrl + Y", "取り消した変更を、もう一度行います", "取り消した変更がありません"))
+        self.row_buttons = self._buttons(row, *(item and (*item[:2], f"{item[3]}（{item[2]}）", *item[4:]) for item in items))
         row.addStretch()
         self.table = ScriptTable()
+        # 問題のある行の理由を示す
+        watch(self.table)
         self.table.script.label_edited.connect(self._label_edited)
         self.table.script.memo_edited.connect(self._memo_edited)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._selection_changed())
         self.table.parameter_clicked.connect(lambda _, name: self._form and self._form.focus(name))
         layout.addWidget(self.table)
-        for text, action, key in (item for item in items if item):
+        for _, action, key, *_ in (item for item in items if item):
             shortcut = QShortcut(QKeySequence(key.replace(" ", "").replace("↑", "Up").replace("↓", "Down")), self.table)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(action)
@@ -202,19 +247,16 @@ class EditorWindow(QWidget):
         menu = self.menu_bar.addMenu("ファイル")
         menu.addAction("プロジェクトを開く…", self.open_project)
         menu.addSeparator()
-        menu.addAction("保存", self.save)
+        menu.addAction("プロジェクトを保存", self.save)
         menu.addAction("デプロイ", self.export)
         menu.addSeparator()
         intervals = menu.addMenu("バックアップ間隔")
-        intervals.setToolTipsVisible(True)
         group = QActionGroup(self)
         self.backup_actions = {}
         for minutes in BACKUP_INTERVALS:
             action = intervals.addAction(f"{minutes} 分" if minutes else "無し")
             action.setCheckable(True)
             action.setChecked(minutes == self.backup_interval)
-            action.setToolTip(f"保存していない変更があれば、{minutes} 分ごとにバックアップを取ります" if minutes else
-                              "バックアップを取りません。プロジェクトを開いた直後に、読み込むかも尋ねません")
             action.triggered.connect(lambda _, minutes=minutes: self.set_backup_interval(minutes))
             group.addAction(action)
             self.backup_actions[minutes] = action
@@ -230,6 +272,12 @@ class EditorWindow(QWidget):
             group.addAction(action)
             self.theme_actions[name] = action
         self.theme_actions[current_theme()].setChecked(True)
+        menu.addSeparator()
+        self.tips_action = menu.addAction("TIPS を表示")
+        self.tips_action.setCheckable(True)
+        self.tips_action.setChecked(Tips.enabled)
+        self.tips_action.triggered.connect(self.set_tips)
+        put_menu_bar(self.menu_bar, MENU_TIPS)
         # 部品の色が変わり終えてから、画面側で決めている色を付け直す
         QApplication.styleHints().colorSchemeChanged.connect(self._theme_changed, Qt.ConnectionType.QueuedConnection)
 
@@ -240,6 +288,16 @@ class EditorWindow(QWidget):
 
     def keep_theme(self, name):
         """次の起動でも同じ配色にする。run_editor で差し替える。"""
+
+    def set_tips(self, on):
+        """メニューとチェックボックスのどちらから切り替えても、両方を揃える。"""
+        Tips.set_enabled(on)
+        self.tips_action.setChecked(on)
+        self.tips_box.setChecked(on)
+        self.keep_tips(on)
+
+    def keep_tips(self, on):
+        """次の起動でも同じ設定にする。run_editor で差し替える。"""
 
     def _theme_changed(self):
         self.theme_actions[current_theme()].setChecked(True)
@@ -293,6 +351,7 @@ class EditorWindow(QWidget):
             self._preview = None
         if enabled:
             self.stop_listening()
+            Tips.shared().hide()
         self.panel.setEnabled(not enabled)
         self.menu_bar.setEnabled(not enabled)
         self.mask.setVisible(enabled)
@@ -914,15 +973,17 @@ def _new_project_resolution():
         control.setRange(1, 2_147_483_647)
         control.setSuffix(" px")
         control.setValue(default)
-        form.addRow(label, control)
-    conversion = QComboBox()
+        form.addRow(label, put(control, f"ゲームの画面の{label}"))
+    conversion = put(QComboBox(), "画面に表示する命令の名前。後から変えられます")
     conversion.setObjectName("textConversion")
     for key, label in TEXT_CONVERSIONS.items():
         conversion.addItem(label, key)
     form.addRow("名称変換", conversion)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Ok).setText("作成")
+    put(buttons.button(QDialogButtonBox.StandardButton.Ok), "この内容で、プロジェクトを作ります")
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("キャンセル")
+    put(buttons.button(QDialogButtonBox.StandardButton.Cancel), "何も作らずに閉じます（Esc）")
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     form.addRow(buttons)
@@ -960,6 +1021,7 @@ def run_editor(store=None, *, initialize=False):
     # 個人の設定なので、プロジェクトではなくツールのフォルダに覚える。
     settings = preferences()
     restore_theme(settings)
+    restore_tips(settings)
     root, notice = store.root if given else last(), ""
     while True:
         try:
@@ -979,6 +1041,7 @@ def run_editor(store=None, *, initialize=False):
         remember(root)
         window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
         window.keep_theme = lambda name: settings.setValue(THEME, name)
+        window.keep_tips = lambda on: settings.setValue(SETTING, on)
         show_in_work_area(window)
         code = app.exec()
         root, given, notice = window.next_root, False, ""

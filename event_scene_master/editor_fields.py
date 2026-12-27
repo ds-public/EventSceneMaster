@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from .commands import COMMANDS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, value
 from .theme import colors
+from .tips import put, put_inside
 
 EMPTY = "（選んでください）"
 
@@ -110,8 +111,12 @@ class RowForm(QWidget):
             else:
                 suffix = "" if parameter.required else "（省略できます）"
                 form.addRow(names.parameter(parameter.name) + suffix, widget)
+            if isinstance(widget, QPlainTextEdit):
+                put(widget, parameter.description)
+            else:
+                put_inside(widget, parameter.description, "「現在の値から始める」を選んでいます")
             self.controls[parameter.name] = widget
-        change = QPushButton("別の命令に変える…")
+        change = put(QPushButton("別の命令に変える…"), "この行の命令を選び直します。同じ項目の値は残します")
         change.clicked.connect(self.replace_requested)
         layout.addSpacing(12)
         layout.addWidget(change, 0, Qt.AlignmentFlag.AlignLeft)
@@ -211,7 +216,7 @@ class RowForm(QWidget):
             widget = number(shown, low, high, decimals, unit, lambda item: self._send(parameter.name, item))
         if parameter.required:
             return widget
-        use = QCheckBox("現在の値から始める")
+        use = put(QCheckBox("現在の値から始める"), "この行に達したときの値から変え始めます。外すと、開始値を決められます")
         use.setChecked(current is None)
         widget.setEnabled(current is not None)
         use.toggled.connect(lambda on: self._send(parameter.name, None if on else default, True))
@@ -244,15 +249,16 @@ class RowForm(QWidget):
             send(True)
         labels = self.choices("label", parameter, self.row)
         for index, item in enumerate(items):
-            text = QLineEdit(str(item.get("text", "")), placeholderText="選択肢の文")
+            text = put(QLineEdit(str(item.get("text", "")), placeholderText="選択肢の文"), "選択肢として表示する文")
             text.textEdited.connect(lambda found, item=item: change(item, "text", found))
             place = combo(labels, item.get("label", ""), lambda found, item=item: change(item, "label", found))
-            drop = QPushButton("×", toolTip="この選択肢を削除")
+            put(place, "この選択肢を選んだときに移るラベル")
+            drop = put(QPushButton("×"), "この選択肢を削除します")
             drop.setFixedWidth(28)
             drop.clicked.connect(lambda _, index=index: remove(index))
             layout.addWidget(_pair(text, drop))
             layout.addWidget(_pair(QLabel("　→"), place))
-        plus = QPushButton("選択肢を追加")
+        plus = put(QPushButton("選択肢を追加"), "選択肢を、終わりに加えます")
         plus.clicked.connect(lambda _: add())
         layout.addWidget(plus, 0, Qt.AlignmentFlag.AlignLeft)
         return box

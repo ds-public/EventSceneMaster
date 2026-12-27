@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from .commands import CATEGORIES, COMMANDS, value
 from .theme import colors
+from .tips import put
 
 LABEL, COMMAND, PARAMETERS, MEMO = range(4)
 HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
@@ -244,6 +245,7 @@ class CommandPicker(QDialog):
         self.command = None
         layout = QVBoxLayout(self)
         self.search = QLineEdit(placeholderText="名前で探す（Enter で最初の候補を選ぶ）", clearButtonEnabled=True)
+        put(self.search, "命令の名前の一部を入力すると、絞り込みます")
         layout.addWidget(self.search)
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
@@ -260,7 +262,7 @@ class CommandPicker(QDialog):
             row.setContentsMargins(0, 2, 0, 2)
             for command in COMMANDS.values():
                 if command.category == category:
-                    button = QPushButton(names.command(command.id), autoDefault=False, toolTip=command.description)
+                    button = put(QPushButton(names.command(command.id), autoDefault=False), command.description)
                     button.setProperty("words", f"{command.id} {names.command(command.id)}".casefold())
                     button.clicked.connect(lambda _, name=command.id: self.choose(name))
                     button.installEventFilter(self)

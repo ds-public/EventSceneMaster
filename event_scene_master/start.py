@@ -6,7 +6,6 @@
 """
 
 from datetime import datetime
-from html import escape
 import json
 from pathlib import Path
 import re
@@ -28,6 +27,7 @@ from .project_file import MEMO_LENGTH, NAME_LENGTH, SUFFIX, project_file, read_p
 from .qt_dialogs import FileDialog
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
+from .tips import put, put_menu
 
 LIMIT, RECENT, AUTO = 10, "recentProjects", "autoOpen"
 PATH, PARTS, FOUND = (Qt.ItemDataRole.UserRole + i for i in range(3))
@@ -114,7 +114,7 @@ def filer():
 class Describe(QDialog):
     """プロジェクトの名前と説明。"""
 
-    title, accept_text = "プロジェクトの表示名を設定", "設定する"
+    title, accept_text, accept_tip = "プロジェクトの表示名を設定", "設定する", "名前と説明を、直ちに保存します"
 
     def __init__(self, parent, name="", memo=""):
         super().__init__(parent)
@@ -127,12 +127,15 @@ class Describe(QDialog):
         self.memo.setFixedHeight(96)
         self.notice = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.notice.setStyleSheet("color: #D9534F;")
+        put(self.name, "一覧と画面の上に表示する名前")
+        put(self.memo, "プロジェクトの説明。一覧でマウスを止めると表示します")
         layout.addRow("プロジェクト名", self.name)
         self.add_rows()
         layout.addRow(self.notice)
         buttons = QDialogButtonBox()
-        self.accept_button = buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole)
+        self.accept_button = put(buttons.addButton(self.accept_text, QDialogButtonBox.ButtonRole.AcceptRole), self.accept_tip,
+                                 "入力した内容に、使えないものがあります")
+        put(buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole), "何も変えずに閉じます（Esc）")
         buttons.accepted.connect(self.finish)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
@@ -164,7 +167,7 @@ class Describe(QDialog):
 class NewProject(Describe):
     """プロジェクト名、フォルダ名、想定解像度、名称変換を決めて作る。"""
 
-    title, accept_text = "新規にプロジェクトを作成する", "プロジェクト作成"
+    title, accept_text, accept_tip = "新規にプロジェクトを作成する", "プロジェクト作成", "フォルダと管理ファイルを作ります"
 
     def __init__(self, parent, place):
         self.place, self.path = Path(place), None
@@ -180,6 +183,10 @@ class NewProject(Describe):
         self.conversion = QComboBox()
         for key, label in TEXT_CONVERSIONS.items():
             self.conversion.addItem(label, key)
+        put(self.folder, "作るフォルダの名前。半角英数字、ハイフン、アンダースコアを使えます")
+        put(self.width_box, "ゲームの画面の幅。プレビューの広さと、位置の基準になります")
+        put(self.height_box, "ゲームの画面の高さ。プレビューの広さと、位置の基準になります")
+        put(self.conversion, "画面に表示する命令の名前。後から変えられます")
         self.target = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         for label, widget in (("プロジェクトフォルダ名", self.folder), ("説明", self.memo), ("想定解像度の幅", self.width_box),
                               ("想定解像度の高さ", self.height_box), ("名称変換", self.conversion),
@@ -267,7 +274,7 @@ class Start(QDialog):
         self.path, self.opened = None, opened
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("プロジェクトを選んでください。プロジェクトは、1 つのゲームのイベントシーンをまとめるフォルダです。", wordWrap=True))
-        self.rows = QListWidget()
+        self.rows = put(QListWidget(), "最近開いたプロジェクト。ダブルクリックで開きます。右クリックで、名前の設定や一覧からの削除をします")
         self.rows.setItemDelegate(Row(self.rows))
         self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.rows.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -279,16 +286,17 @@ class Start(QDialog):
                 ("新規にプロジェクトを作成する", "フォルダを作る場所を選び、プロジェクトの名前と想定解像度を決めます", self.create),
                 ("リストに無い既存のプロジェクトフォルダを選ぶ",
                  f"プロジェクトフォルダの中の *{SUFFIX} を選びます。開いたものは、次からリストに出ます", self.browse)):
-            button = QPushButton(text, autoDefault=False, toolTip=tip)
+            button = put(QPushButton(text, autoDefault=False), tip)
             button.clicked.connect(action)
             layout.addWidget(button)
         self.auto = QCheckBox("最後に開いたプロジェクトを自動で開く", checked=auto_open())
-        self.auto.setToolTip("次の起動から、この画面を出さずに開きます\nこの画面は「ファイル」の「プロジェクトを開く」でも出せます")
+        put(self.auto, "次の起動から、この画面を出さずに開きます\nこの画面は「ファイル」の「プロジェクトを開く」でも出せます")
         self.auto.toggled.connect(lambda on: preferences().setValue(AUTO, on))
         layout.addWidget(self.auto)
         buttons = QDialogButtonBox()
-        self.open_button = buttons.addButton("開く", QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole)
+        self.open_button = put(buttons.addButton("開く", QDialogButtonBox.ButtonRole.AcceptRole), "選んだプロジェクトを開きます（Enter）",
+                               "開けるプロジェクトを選んでいません")
+        put(buttons.addButton("キャンセル", QDialogButtonBox.ButtonRole.RejectRole), "何も変えずに閉じます（Esc）")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -321,7 +329,7 @@ class Start(QDialog):
         lines = found.memo.splitlines()
         if lines:
             shown = lines[:MEMO_LINES] + ["…"] * (len(lines) > MEMO_LINES)
-            row.setToolTip("<qt>" + "<br>".join(map(escape, shown)) + "</qt>")
+            row.setToolTip("\n".join(shown))
         if found.problem:
             row.setFlags(Qt.ItemFlag.NoItemFlags)
         self.rows.addItem(row)
@@ -330,7 +338,7 @@ class Start(QDialog):
         side = QHBoxLayout(box)
         side.setContentsMargins(0, 0, 6, 0)
         side.addStretch()
-        button = QPushButton(MORE, autoDefault=False, toolTip="このプロジェクトのメニューを開きます。右クリックでも開けます")
+        button = put(QPushButton(MORE, autoDefault=False), "このプロジェクトのメニューを開きます。右クリックでも開けます")
         button.setFixedSize(MORE_WIDTH, 28)
         button.setStyleSheet("font-size:18px; font-weight:bold; padding:0;")
         button.clicked.connect(lambda: self.open_menu(row, button.mapToGlobal(button.rect().bottomLeft())))
@@ -350,14 +358,16 @@ class Start(QDialog):
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         name, usable = row.data(PATH), bool(row.flags())
-        for draw, text, action, enabled in (
-                (menu_icons.folder, f"{filer()}で表示", self.reveal, usable),
-                (menu_icons.pen, "プロジェクトの表示名を設定", self.rename, usable),
-                (menu_icons.trash, "リストからプロジェクトを削除", self.remove, True)):
+        for draw, text, action, enabled, tip in (
+                (menu_icons.folder, f"{filer()}で表示", self.reveal, usable, "プロジェクトのフォルダを開きます"),
+                (menu_icons.pen, "プロジェクトの表示名を設定", self.rename, usable, "名前と説明を変えます。フォルダの名前は変わりません"),
+                (menu_icons.trash, "リストからプロジェクトを削除", self.remove, True, "この一覧から外します。プロジェクトのファイルは消しません")):
             entry = menu.addAction(menu_icons.menu_icon(draw, menu.palette().text().color()), text)
             entry.setEnabled(enabled)
+            entry.setToolTip(tip)
             # メニューを閉じてから動かす。一覧を作り直すと、押したボタンも消えるため。
             entry.triggered.connect(lambda _, run=action: QTimer.singleShot(0, self, lambda: run(name)))
+        put_menu(menu, {})
         return menu
 
     def reveal(self, name):
