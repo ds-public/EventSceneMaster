@@ -65,6 +65,9 @@ def _parse(argv):
     roots = add("roots-set", "素材のルートフォルダ")
     roots.add_argument("--sprites", type=Path)
     roots.add_argument("--sounds", type=Path)
+    resolution = add("resolution-set", "イベントの画面の解像度。位置の基準になる")
+    resolution.add_argument("--width", type=int, required=True)
+    resolution.add_argument("--height", type=int, required=True)
     add("asset-find", "ルートフォルダにある素材の候補")
     asset = add("asset-set", "素材の登録と更新", "asset_id")
     asset.add_argument("kind", choices=KINDS)
@@ -132,6 +135,8 @@ def _run(args):
         case "roots-set":
             return store.set_roots(token, **{
                 name: relative_root(store.root, folder) for name, folder in _given(args, "sprites", "sounds").items()})
+        case "resolution-set":
+            return store.set_resolution(token, args.width, args.height)
         case "asset-find":
             return store.find_assets(token)
         case "asset-set":

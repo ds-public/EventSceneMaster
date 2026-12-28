@@ -1,9 +1,10 @@
 """イベントを再生するプレビュー。ゲームの再生ランタイムとは別の、確認用のエミュレーター。"""
 
+from math import cos, floor, pi, sin
 from time import monotonic
 
-from PySide6.QtCore import QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPainterPath
+from PySide6.QtCore import QEvent, QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
+from PySide6.QtGui import QBitmap, QColor, QCursor, QFont, QImage, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -13,16 +14,20 @@ from .assets import AssetError, AssetLibrary
 from .motion import Motions
 from .preferences import preferences
 from .preview_audio import QtAudio
+from .preview_debug import DebugPanel
 from .preview_sprites import CompositeSprite
 from .runtime import EventRuntime, PlaybackError
 from .script import rgba
 from .text_conversion import Names
 from .theme import application, restore_theme
-from .tips import put, put_borders, restore_tips
+from .tips import put, put_borders, put_choice, restore_tips
 
 
 MESSAGE_CHARACTERS_PER_SECOND = 30
 WINDOW_EDGE_MARGIN = 8
+# 表示タイプ。0 は、縦横比を保って表示領域いっぱいに広げる
+ZOOMS = {0: "全体", 1: "1倍", 2: "2倍", 3: "3倍", 4: "4倍"}
+OUTLINE, OUTLINE_EDGE = "#FFD400", "#000000"
 
 
 def show_in_work_area(window, *, anchor=None):
@@ -85,17 +90,48 @@ def paint_screen(painter, screen, area):
     painter.fillPath(path, color)
 
 
+def outlined(image, thickness):
+    """絵の外側を囲む太い線。どの背景でも見えるよう、外側に黒い縁を付ける。絵がなければ None。"""
+    if QRegion(QBitmap.fromImage(image.createAlphaMask())).isEmpty():
+        return None
+    # 影などの半透明の部分も、中に線の色が残らないよう、不透明に近づける
+    for _ in range(5):
+        copy = QImage(image)
+        painter = QPainter(image)
+        painter.drawImage(0, 0, copy)
+        painter.end()
+    result = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    result.fill(0)
+    painter, modes = QPainter(result), QPainter.CompositionMode
+    for color, reach in ((OUTLINE_EDGE, thickness + max(1, thickness // 2)), (OUTLINE, thickness)):
+        shape = QImage(image)
+        filler = QPainter(shape)
+        filler.setCompositionMode(modes.CompositionMode_SourceIn)
+        filler.fillRect(shape.rect(), QColor(color))
+        filler.end()
+        # 細い絵でも線との間に隙間ができないよう、内側から順にずらして重ねる
+        for radius in range(1, reach + 1):
+            for step in range(16):
+                painter.drawImage(round(cos(step * pi / 8) * radius), round(sin(step * pi / 8) * radius), shape)
+    painter.setCompositionMode(modes.CompositionMode_DestinationOut)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    return result
+
+
 class PreviewCanvas(QWidget):
-    """仮想ピクセルで描画し、ウィンドウでは縦横比を維持する。"""
+    """仮想ピクセルで描画し、縦横比を保って中央に示す。余った領域は黒く塗る。"""
 
     advance_requested = Signal()
     choice_requested = Signal(int)
+    # 表示領域の広さか、画面の拡大率が変わった
+    resized = Signal()
 
     def __init__(self, width, height, parent=None):
         super().__init__(parent)
         self.virtual_size = (width, height)
-        display_units = max((width + 15) // 16, (height + 8) // 9)
-        self.display_size = (16 * display_units, 9 * display_units)
+        self.zoom = 0
+        self.outline = None
         self.setMinimumSize(192, 108)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.sprites = {}
@@ -118,7 +154,7 @@ class PreviewCanvas(QWidget):
         self._tile = tile
 
     def reset(self):
-        self.screen = None
+        self.screen = self.outline = None
         self.set_prompt(None)
         self.sprites.clear()
         self.motions.clear()
@@ -170,19 +206,30 @@ class PreviewCanvas(QWidget):
         self.update()
         return True
 
+    def highlight(self, name):
+        """インスタンスの、今の姿を太い線で囲む。None なら囲みを消す。見える部分がなければ False を返す。"""
+        self.outline = None
+        if name in self.sprites:
+            width, height = self.virtual_size
+            image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            painter = QPainter(image)
+            painter.translate(0, height)
+            painter.scale(1, -1)
+            sprite, pose = self.sprites[name]
+            sprite.paint(painter, pose, self.motions.get(name), self.now)
+            painter.end()
+            self.outline = outlined(image, max(2, height // 120))
+        self.update()
+        return self.outline is not None
+
     def render_frame(self):
-        """シーンの仮想座標と比率を保ち、16:9 の描画用画像を返す。"""
+        """仮想画面と同じ大きさの画像を返す。"""
         width, height = self.virtual_size
-        display_width, display_height = self.display_size
-        frame = QImage(display_width, display_height, QImage.Format.Format_ARGB32_Premultiplied)
-        frame.fill(QColor("#252932"))
+        frame = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
         painter = QPainter(frame)
         try:
             painter.save()
-            scale = min(display_width / width, display_height / height)
-            painter.translate((display_width - width * scale) / 2, (display_height - height * scale) / 2)
-            painter.scale(scale, scale)
-            painter.setClipRect(QRectF(0, 0, width, height))
             for y in range(0, height, 16):
                 for x in range(0, width, 16):
                     painter.drawImage(x, y, self._tile)
@@ -194,9 +241,11 @@ class PreviewCanvas(QWidget):
                 sprite.paint(painter, pose, self.motions.get(name), self.now)
             painter.restore()
             painter.restore()
-            self._draw_input(painter, display_width, display_height)
+            self._draw_input(painter, width, height)
             if self.screen is not None:
-                paint_screen(painter, self.screen, QRectF(0, 0, display_width, display_height))
+                paint_screen(painter, self.screen, QRectF(0, 0, width, height))
+            if self.outline is not None:
+                painter.drawImage(0, 0, self.outline)
         finally:
             painter.end()
         return frame
@@ -246,15 +295,28 @@ class PreviewCanvas(QWidget):
                 painter.restore()
 
     def _viewport(self):
-        width, height = self.display_size
-        scale = min(self.width() / width, self.height() / height)
-        return QRectF((self.width() - width * scale) / 2, (self.height() - height * scale) / 2,
-                      width * scale, height * scale)
+        """絵を置く範囲。倍率は、Windows の拡大率によらず、モニターのピクセルを単位とする。"""
+        (width, height), ratio = self.virtual_size, self.devicePixelRatioF()
+        scale = self.zoom / ratio if self.zoom else min(self.width() / width, self.height() / height)
+        width, height = width * scale, height * scale
+        return QRectF(round((self.width() - width) / 2 * ratio) / ratio, round((self.height() - height) / 2 * ratio) / ratio,
+                      width, height)
+
+    def largest_zoom(self):
+        """表示領域に収まる、最大の整数の倍率。等倍も収まらなければ 0。"""
+        (width, height), ratio = self.virtual_size, self.devicePixelRatioF()
+        return floor(min(self.width() * ratio / width, self.height() * ratio / height) + 1e-6)
+
+    def event(self, event):
+        found = super().event(event)
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange):
+            self.resized.emit()
+        return found
 
     def paintEvent(self, event):
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), QColor("#252932"))
+            painter.fillRect(self.rect(), QColor("black"))
             painter.drawImage(self._viewport(), self.render_frame())
         finally:
             painter.end()
@@ -263,7 +325,7 @@ class PreviewCanvas(QWidget):
         viewport = self._viewport()
         if event.button() == Qt.MouseButton.LeftButton and viewport.contains(event.position()):
             point = event.position() - viewport.topLeft()
-            point *= self.display_size[0] / viewport.width()
+            point *= self.virtual_size[0] / viewport.width()
             for box, choice in self._buttons:
                 if box.contains(point):
                     self.choice_requested.emit(choice)
@@ -358,22 +420,30 @@ class PreviewWindow(QWidget):
     # 再生を止めた問題の場所（スクリプトの ID、行）
     failed = Signal(str, int)
     values_changed = Signal(dict)
+    zoom_changed = Signal(int)
+    pause_changed = Signal(bool)
+    # 編集画面で開いてほしい、実行中の場所（スクリプトの ID、行）
+    locate_requested = Signal(str, int)
 
-    def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic, parent=None):
+    def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic, parent=None, zoom=0):
         super().__init__(parent, Qt.WindowType.Window)
         self.store, self.token, self.clock = store, token, clock
         self.names = names or Names()
         self.engine = None
+        self.paused = self._automatic = False
         self._fixed_snapshot = snapshot
         self._snapshot = snapshot if snapshot is not None else self.store.inspect(token)
         self._library = None
         self._decoded = {}
+        self._assets = {}
         self._issues = []
+        # 再生したスクリプトの一覧。編集画面が、実行中の行を探すために使う
+        self.playing = ()
         self.audio = audio_factory(self)
         self.timer = QTimer(self, interval=16)
         self.timer.timeout.connect(self._on_timer)
         self.setWindowTitle("EventSceneMaster プレビュー")
-        self.resize(1120, 640)
+        self.resize(1200, 760)
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         layout.addLayout(controls)
@@ -382,25 +452,46 @@ class PreviewWindow(QWidget):
         self.play_button = put(QPushButton("再生"), "選んだスクリプトを、先頭から再生します", "スクリプトがありません")
         self.play_button.clicked.connect(lambda: self.play())
         controls.addWidget(self.play_button)
+        self.pause_button = put(QPushButton("一時停止"), "動きと音を、その場で止めます。もう一度押すと続けます", "再生していません")
+        self.pause_button.clicked.connect(lambda: self.pause(not self.paused))
+        controls.addWidget(self.pause_button)
         stop = put(QPushButton("停止"), "再生をやめて、画面を片付けます")
         stop.clicked.connect(self.stop)
         controls.addWidget(stop)
         self.next_button = put(QPushButton("次へ"), "メッセージを送ります。画面のクリック、Enter、Space でも送れます", "メッセージを表示していません")
-        self.next_button.setEnabled(False)
         self.next_button.clicked.connect(self.acknowledge)
         controls.addWidget(self.next_button)
-        size = self._snapshot["resolution"]
+        controls.addSpacing(12)
+        controls.addWidget(QLabel("表示"))
+        self.zooms = QComboBox()
+        for value, label in ZOOMS.items():
+            self.zooms.addItem(label, value)
+        put_choice(self.zooms, "イベントの画面の大きさ。「全体」は、縦横比を保って、できるだけ大きく示します")
+        self.zooms.activated.connect(lambda _: self._choose_zoom(self.zooms.currentData()))
+        controls.addWidget(self.zooms)
+        size = self._snapshot["shared"]["resolution"]
         self.canvas = PreviewCanvas(size["width"], size["height"], self)
         self.canvas.advance_requested.connect(self.acknowledge)
         self.canvas.choice_requested.connect(self.choose)
         self.values = ValueTable(self._snapshot["shared"]["previewValues"])
         self.values.changed.connect(self.values_changed)
+        self.debug = DebugPanel()
+        self.debug.picked.connect(self._pick)
+        self.debug.locate_requested.connect(lambda: self.locate_requested.emit(*self.engine.current[:2]))
+        side = QSplitter(Qt.Orientation.Vertical)
+        side.addWidget(self.debug)
+        side.addWidget(self.values)
+        side.setSizes([440, 220])
+        put_borders(side)
         split = QSplitter()
         split.addWidget(self.canvas)
-        split.addWidget(self.values)
+        split.addWidget(side)
         split.setStretchFactor(0, 1)
-        split.setSizes([860, 240])
+        split.setSizes([900, 300])
         put_borders(split)
+        self._zoom = zoom if zoom in ZOOMS else 0
+        self.canvas.resized.connect(self._fit_zoom)
+        self._fit_zoom()
         layout.addWidget(split, 1)
         self.result_text = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.result_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -409,6 +500,81 @@ class PreviewWindow(QWidget):
         for entry in sorted(self._snapshot["scripts"], key=lambda item: item["scriptId"] not in events):
             self.scripts.addItem(entry["scriptId"], entry["scriptId"])
         self.play_button.setEnabled(self.scripts.count() > 0)
+        self._show_controls()
+
+    @property
+    def running(self):
+        return self.engine is not None and self.engine.result is None
+
+    # --- 表示 ---
+
+    def _choose_zoom(self, zoom):
+        self._zoom = zoom
+        self._fit_zoom()
+        self.zoom_changed.emit(zoom)
+
+    def _fit_zoom(self):
+        """収まらない倍率を選べなくする。選んでいた倍率が収まらない間は、収まる最大の倍率で示す。"""
+        largest = self.canvas.largest_zoom()
+        for index, value in enumerate(ZOOMS):
+            fits = value <= largest
+            self.zooms.model().item(index).setEnabled(fits)
+            self.zooms.setItemData(index, None if fits else "表示領域に収まりません。ウィンドウを広げると選べます", Qt.ItemDataRole.ToolTipRole)
+        self.canvas.zoom = min(self._zoom, largest)
+        self.zooms.setCurrentIndex(self.zooms.findData(self.canvas.zoom))
+        self.canvas.update()
+
+    def _show_controls(self):
+        """再生の状態に合わせて、使えるボタンを決める。"""
+        prompt = self.engine.prompt if self.running else None
+        self.pause_button.setEnabled(self.running)
+        self.pause_button.setText("続ける" if self.paused else "一時停止")
+        self.next_button.setProperty("tipsReason", "一時停止しています" if self.paused else "メッセージを表示していません")
+        self.next_button.setEnabled(prompt is not None and prompt["choices"] is None and not self.paused)
+        attached = self.parent() is not None
+        self.debug.locate.setProperty("tipsReason", "一時停止すると使えます" if attached else "編集画面から開いたときだけ使えます")
+        self.debug.locate.setEnabled(attached and self.paused and self.engine.current is not None)
+
+    def _show_debug(self):
+        script, row, command = self.engine.current or ("", None, "") if self.running else ("", None, "")
+        bgm, text = self.engine.bgm if self.running else None, ""
+        if bgm is not None:
+            text = f"{bgm['asset']}（音量 {round(bgm['volume'] * bgm['gain'] * 100)}%{'、フェード中' if bgm['fade'] else ''}）"
+        self.debug.show_lines(**{"スクリプト": script, "行": f"{row + 1} 行目" if row is not None else "",
+                                 "命令": self.names.command(command) if command else "",
+                                 "呼び出し元": " → ".join(self.engine.calls) if self.running else "", "BGM": text})
+
+    def _show_instances(self):
+        self.debug.show_instances([(name, self._assets[name], sprite.LABEL)
+                                   for name, (sprite, _) in self.canvas.sprites.items()])
+
+    # --- 一時停止 ---
+
+    def pause(self, on=True):
+        if on == self.paused or on and not self.running:
+            return
+        self.paused = on
+        self.audio.set_paused(on)
+        if on:
+            self.timer.stop()
+        else:
+            self.debug.release()
+            self.canvas.highlight(None)
+            self._started = self.clock() - self.canvas.now
+            if self.running:
+                if self._automatic:
+                    self.timer.start()
+                self.canvas.setFocus()
+        self._show_progress()
+        self._show_controls()
+        self.pause_changed.emit(on)
+
+    def _pick(self, name):
+        """選んだインスタンスを囲む。動いていれば、先に一時停止する。"""
+        if name:
+            self.pause()
+        found = self.canvas.highlight(name or None)
+        self._show_progress("" if found or not name else f"「{name}」は、画面の外にあるか、透明なため見えません")
 
     def _sprite(self, asset_id):
         if asset_id not in self._decoded:
@@ -426,12 +592,17 @@ class PreviewWindow(QWidget):
         self.canvas.reset()
         self._issues = []
         self._decoded.clear()
-        self._show("再生中")
+        self._show_progress()
         try:
             snapshot = self._fixed_snapshot or self.store.inspect(self.token)
         except (OSError, ValueError) as error:
             self._show(str(error))
             return None
+        self.playing = snapshot["scripts"]
+        size = snapshot["shared"]["resolution"]
+        if self.canvas.virtual_size != (size["width"], size["height"]):
+            self.canvas.virtual_size = size["width"], size["height"]
+            self._fit_zoom()
         self._library = AssetLibrary(self.store.root, snapshot["shared"])
         self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,
                                    duration=lambda asset, animation: self._sprite(asset).duration(animation),
@@ -440,6 +611,7 @@ class PreviewWindow(QWidget):
         self._first = script_id or self.scripts.currentData()
         self.engine.start(self._first, *self.canvas.virtual_size)
         self._started = self.clock()
+        self._automatic = automatic
         result = self.frame(0)
         if result is None and automatic:
             self.timer.start()
@@ -457,8 +629,14 @@ class PreviewWindow(QWidget):
         self.canvas.update()
         if result is not None:
             self.timer.stop()
+            self.pause(False)
             self._show_result(result)
+        self._show_debug()
+        self._show_controls()
         return result
+
+    def _show_progress(self, note=""):
+        self._show(("一時停止中" if self.paused else "再生中") + (f"　{note}" if note else ""))
 
     def _show(self, text):
         self.result_text.setText("\n".join([text, *self._issues]))
@@ -477,13 +655,13 @@ class PreviewWindow(QWidget):
             self.failed.emit(issue.script, issue.row)
 
     def acknowledge(self):
-        if self.canvas.reveal_message():
+        if self.paused or self.canvas.reveal_message():
             return
         if self.engine is not None and self.engine.acknowledge():
             self.frame(self.canvas.now)
 
     def choose(self, index):
-        if self.engine is not None and self.engine.choose(index):
+        if not self.paused and self.engine is not None and self.engine.choose(index):
             self.frame(self.canvas.now)
 
     def stop(self):
@@ -503,18 +681,20 @@ class PreviewWindow(QWidget):
                 asset = self._sprite(event["asset"])
                 canvas.sprites[event["instance"]] = asset, event["pose"]
                 canvas.motions[event["instance"]] = Motions(asset.animations)
+                self._assets[event["instance"]] = event["asset"]
+                self._show_instances()
             case "sprite_updated":
                 canvas.sprites[event["instance"]][1].update(event["pose"])
             case "sprite_removed":
                 canvas.sprites.pop(event["instance"], None)
                 canvas.motions.pop(event["instance"], None)
+                self._show_instances()
             case "motion":
                 self._move(event, event["at"])
             case "screen":
                 canvas.screen = event["screen"]
             case "prompt":
                 canvas.set_prompt(event["prompt"])
-                self.next_button.setEnabled(event["prompt"] is not None and event["prompt"]["choices"] is None)
             case "started":
                 self._started_operation(event)
             case "volume":
@@ -533,7 +713,7 @@ class PreviewWindow(QWidget):
             def failed(description):
                 # 音が鳴らなくても、イベントの確認は続けられるようにする
                 self._issues.append(f"音声「{data['asset']}」を再生できません: {description}")
-                self._show("再生中")
+                self._show_progress()
                 finished()
             try:
                 self.audio.start(operation_id, self._library.file(data["asset"]), data, finished, failed)

@@ -1,5 +1,6 @@
 """編集画面から開く画面。画面演出、命令の名前、素材のフォルダ、素材の登録と設定、スクリプトの設定。"""
 
+from math import gcd
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (
 from .assets import ROOTS, AssetError, AssetLibrary, relative_root
 from .preview import PreviewCanvas
 from .qt_dialogs import FileDialog
-from .script import MOTIONS, rgba
+from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, MOTIONS, rgba
 from .text_conversion import Names, check_names, common_names
 from .tips import put, put_tabs
 
@@ -22,6 +23,8 @@ MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges"
                  "top": "上から", "bottom": "下から"}
 ITEM = Qt.ItemDataRole.UserRole
 PROBLEM_STYLE = "color: #D9534F;"
+# よく使う解像度。選ぶと、幅と高さの欄に入る
+RESOLUTIONS = (320, 240), (384, 216), (480, 270), DEFAULT_RESOLUTION, (960, 540), (1280, 720), (1920, 1080)
 assert set(MOTION_LABELS) == set(MOTIONS)
 
 
@@ -126,6 +129,58 @@ class RootSettings(_Dialog):
 
     def apply(self):
         self.document.set_shared("roots", self.roots)
+
+
+class ResolutionSettings(_Dialog):
+    """イベントの画面の解像度。"""
+
+    def __init__(self, parent, document):
+        super().__init__(parent, "解像度の設定")
+        self.document = document
+        self.resize(440, 0)
+        self.layout_.addWidget(QLabel("イベントを表示する画面の広さです。スクリプトの位置は、この画面の下中央を (0, 0) とするピクセル数です。\n"
+                                      "解像度を変えても、入力済みの位置の値は変わりません。", wordWrap=True))
+        form = QFormLayout()
+        self.layout_.addLayout(form)
+        self.preset = put(QComboBox(), "よく使う解像度から選びます")
+        self.preset.addItem("自由に決める", None)
+        for size in RESOLUTIONS:
+            self.preset.addItem("{} × {}（{}）".format(*size, self.ratio(*size)) + ("　既定" if size == DEFAULT_RESOLUTION else ""), size)
+        self.preset.activated.connect(self.pick)
+        form.addRow("よく使う解像度", self.preset)
+        self.boxes = []
+        for label, value in zip(("幅", "高さ"), document.shared["resolution"].values()):
+            box = QSpinBox()
+            box.setRange(1, MAX_RESOLUTION)
+            box.setSuffix(" px")
+            box.setValue(value)
+            put(box, f"画面の{label}")
+            box.valueChanged.connect(self.show_ratio)
+            form.addRow(label, box)
+            self.boxes.append(box)
+        self.aspect = QLabel()
+        form.addRow("縦横比", self.aspect)
+        self.finish_layout()
+        self.show_ratio()
+
+    @staticmethod
+    def ratio(width, height):
+        common = gcd(width, height)
+        return f"{width // common}:{height // common}"
+
+    def size_(self):
+        return tuple(box.value() for box in self.boxes)
+
+    def pick(self):
+        for box, value in zip(self.boxes, self.preset.currentData() or self.size_()):
+            box.setValue(value)
+
+    def show_ratio(self):
+        self.aspect.setText(self.ratio(*self.size_()))
+        self.preset.setCurrentIndex(1 + RESOLUTIONS.index(self.size_()) if self.size_() in RESOLUTIONS else 0)
+
+    def apply(self):
+        self.document.set_shared("resolution", dict(zip(("width", "height"), self.size_())))
 
 
 class AssetPicker(_Dialog):
@@ -356,7 +411,7 @@ class ColorInput(QWidget):
 class EffectEditor(QDialog):
     """画面演出の追加、編集、削除と、その場での再生。変更は、すぐに編集中の内容へ反映する。"""
 
-    def __init__(self, parent, document, resolution):
+    def __init__(self, parent, document):
         super().__init__(parent)
         self.setWindowTitle("画面演出")
         self.resize(960, 560)
@@ -399,7 +454,7 @@ class EffectEditor(QDialog):
         self.duration = put(QDoubleSpinBox(decimals=2, maximum=600, singleStep=0.1, suffix=" 秒"), "動きが終わるまでの時間。0 なら、すぐに切り替わります")
         self.duration.valueChanged.connect(self.edited)
         form.addRow("再生時間", self.duration)
-        self.canvas = PreviewCanvas(resolution["width"], resolution["height"])
+        self.canvas = PreviewCanvas(*document.shared["resolution"].values())
         right.addWidget(self.canvas, 1)
         self.notice = QLabel(wordWrap=True)
         self.notice.setStyleSheet(PROBLEM_STYLE)

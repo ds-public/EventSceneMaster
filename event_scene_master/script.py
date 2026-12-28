@@ -16,6 +16,8 @@ from .state_machine import fits
 SCRIPT_VERSION = 3
 KINDS = ("sprite", "particle", "se", "bgm", "jingle")
 MOTIONS = ("uniform", "center", "edges", "left", "right", "top", "bottom")
+# 仮想画面の幅と高さ（ピクセル）の既定と上限
+DEFAULT_RESOLUTION, MAX_RESOLUTION = (640, 360), 8192
 LIMITS = {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 100000, "maxCallDepth": 64}
 _ROW_KEYS = {"command", "parameters", "label", "memo"}
 
@@ -122,8 +124,16 @@ def new_script(script_id):
     return {"type": "EventScript", "formatVersion": SCRIPT_VERSION, "scriptId": script_id, "rows": []}
 
 
+def check_resolution(value):
+    """仮想画面の広さ。{"width", "height"}"""
+    if not isinstance(value, dict) or value.keys() != {"width", "height"} or not all(
+            type(item) is int and 1 <= item <= MAX_RESOLUTION for item in value.values()):
+        fail("invalid_resolution", "/resolution", f"解像度の幅と高さは、1 から {MAX_RESOLUTION} までの整数で指定してください。")
+    return value
+
+
 def new_shared():
-    return {"formatVersion": 1, "settings": {"viewportPivot": {"x": 0.5, "y": 0}, "executionLimits": dict(LIMITS)},
+    return {"formatVersion": 1, "resolution": dict(zip(("width", "height"), DEFAULT_RESOLUTION)), "settings": {"viewportPivot": {"x": 0.5, "y": 0}, "executionLimits": dict(LIMITS)},
             "assets": {}, "effects": {}, "previewValues": {}, "events": [], "roots": {"sprites": "", "sounds": ""}}
 
 
@@ -131,6 +141,7 @@ def check_shared(data):
     """共有データの形式と値を確かめて返す。"""
     if not isinstance(data, dict) or data.keys() != new_shared().keys() or data["formatVersion"] != 1:
         fail("invalid_shared", "", "共有データの形式が正しくありません。")
+    check_resolution(data["resolution"])
     settings, pivot = data["settings"], None
     if isinstance(settings, dict) and settings.keys() == {"viewportPivot", "executionLimits"}:
         pivot, limits = settings["viewportPivot"], settings["executionLimits"]

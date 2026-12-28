@@ -1,0 +1,159 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "森の入口",
+	"rows": [
+		{
+			"command": "PlayBgm",
+			"parameters": {
+				"asset": "酒場",
+				"fadeIn": 1
+			},
+			"memo": "Jump で移っても、表示と音声は続く"
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "魔物",
+				"instance": "魔物",
+				"x": 130,
+				"y": 135,
+				"scale": 0.5,
+				"alpha": 0,
+				"flip": true
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "魔物",
+				"animation": "Idle",
+				"loop": true
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "ここが森の入口だ。"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "警報",
+				"volume": 0.6
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "alpha",
+				"to": 1,
+				"duration": 0.4
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "position",
+				"to": [
+					70,
+					135
+				],
+				"duration": 0.6,
+				"ease": "OutCubic"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "何か出た！"
+			}
+		},
+		{
+			"command": "PlayState",
+			"parameters": {
+				"instance": "少年",
+				"group": "Event",
+				"state": "JumpAttack"
+			},
+			"memo": "ジャンプ攻撃。攻撃を重ねる時機と、待機への戻り方は、SpriteMaster で決めてある"
+		},
+		{
+			"command": "WaitEvent",
+			"parameters": {
+				"instance": "少年",
+				"event": "命中"
+			},
+			"memo": "攻撃が当たるまで"
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "爆発"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "rotation",
+				"to": -90,
+				"duration": 0.5,
+				"ease": "InQuad"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "alpha",
+				"to": 0,
+				"duration": 0.5
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": "着地して、待機に戻るまで"
+		},
+		{
+			"command": "RemoveSprite",
+			"parameters": {
+				"instance": "魔物"
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "%主人公%は、森へ進んだ。"
+			}
+		},
+		{
+			"command": "Call",
+			"parameters": {
+				"script": "画面の後片付け"
+			}
+		}
+	]
+}

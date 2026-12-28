@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -31,6 +32,9 @@ class _Audio:
 
     def set_gain(self, operation_id, gain):
         self.gains[operation_id] = gain
+
+    def set_paused(self, on):
+        self.paused = on
 
     def stop(self, operation_id):
         self.live.pop(operation_id, None)
@@ -160,6 +164,81 @@ class Preview(unittest.TestCase):
         window.stop()
         self.assertFalse(window.audio.live or window.canvas.sprites)
 
+    def test_zoom_is_limited_by_the_area(self):
+        window = self.window(100, 50, script("A", row("ShowMessage", text="文")))
+        canvas, model = window.canvas, window.zooms.model()
+        changed = []
+        window.zoom_changed.connect(changed.append)
+
+        def resize(width, height):
+            canvas.resize(width, height)
+            # 表示していない部品には、広さの変化がすぐに届かない
+            canvas.resized.emit()
+            return [model.item(index).isEnabled() for index in range(5)]
+        canvas.setMinimumSize(0, 0)
+        window.play(automatic=False)
+        self.assertEqual(resize(320, 170), [True, True, True, True, False])
+        self.assertEqual(canvas._viewport(), QRectF(0, 5, 320, 160))
+        window.zooms.setCurrentIndex(3)
+        window.zooms.activated.emit(3)
+        self.assertEqual((canvas._viewport(), changed), (QRectF(10, 10, 300, 150), [3]))
+        image = canvas.grab().toImage()
+        self.assertEqual([image.pixelColor(*place).name() for place in ((5, 5), (315, 165))], ["#000000"] * 2)
+        # 狭くなった間は小さくし、広げれば選んだ倍率に戻す
+        self.assertEqual(resize(210, 110), [True, True, True, False, False])
+        self.assertEqual((canvas.zoom, window.zooms.currentText()), (2, "2倍"))
+        resize(320, 170)
+        self.assertEqual(canvas.zoom, 3)
+        self.assertEqual(resize(90, 40), [True, False, False, False, False])
+        self.assertEqual((canvas.zoom, changed), (0, [3]))
+
+    def test_pause_and_debug_panel(self):
+        now = [0]
+        window = PreviewWindow(project(self.root, script("A", row("PlayBgm", asset="曲", volume=.5), row("Call", script="B")),
+                                       script("B", row("AddSprite", asset="actor", instance="a", y=100), row("AddSprite", asset="actor", instance="外", x=900),
+                                              row("Tween", instance="a", property="position", to=[100, 100], duration=1), row("Wait", duration=1),
+                                              row("ShowMessage", text="文"))),
+                               audio_factory=_Audio, clock=lambda: now[0])
+        self.addCleanup(window.close)
+        lines, tree = lambda: {name: label.text() for name, label in window.debug.lines.items()}, window.debug.instances
+        self.assertFalse(window.pause_button.isEnabled())
+        window.play("A", automatic=False)
+        now[0] = .5
+        window._on_timer()
+        self.assertEqual(lines(), {"スクリプト": "B", "行": "4 行目", "命令": "Wait", "呼び出し元": "A", "BGM": "曲（音量 50%）"})
+        self.assertEqual([[tree.topLevelItem(index).text(column) for column in range(3)] for index in range(2)],
+                         [["a", "actor", "複合スプライト"], ["外", "actor", "複合スプライト"]])
+        plain = window.canvas.render_frame()
+        tree.setCurrentItem(tree.topLevelItem(0))
+        self.assertTrue(window.paused and window.audio.paused)
+        self.assertEqual(window.pause_button.text(), "続ける")
+        # 絵（16×16）の外側だけに線を引く
+        x = 192 + 50
+        self.assertEqual([self.pixel(window, x + side, 100).name() for side in (0, 9, -10)], ["#f02020", "#ffd400", "#ffd400"])
+        tree.setCurrentItem(tree.topLevelItem(1))
+        self.assertIn("画面の外", window.result_text.text())
+        self.assertEqual(window.canvas.render_frame(), plain)
+        self.assertFalse(window.debug.locate.isEnabled())
+        now[0] = 100
+        window.pause(False)
+        self.assertEqual((tree.selectedItems(), window.audio.paused, window.canvas.outline), ([], False, None))
+        now[0] = 100.4
+        window._on_timer()
+        self.assertAlmostEqual(window.canvas.now, .9)
+        self.assertIsNone(window.engine.prompt)
+        now[0] = 100.6
+        window._on_timer()
+        window.pause()
+        window.frame(10)
+        self.assertFalse(window.next_button.isEnabled())
+        QTest.keyClick(window.canvas, Qt.Key.Key_Return)
+        self.assertIsNotNone(window.engine.prompt)
+        window.stop()
+        self.assertFalse(window.paused or window.pause_button.isEnabled() or tree.topLevelItemCount())
+        self.assertEqual(set(lines().values()), {"なし"})
+        window.play("A", automatic=False)
+        self.assertFalse(window.paused)
+
     def test_errors_tell_the_place(self):
         window = self.window(384, 216, script("A", row("WaitAll"), row("RemoveSprite", instance="a")), script("B", row("AddSprite", asset="actor", instance="a")))
         places = []
@@ -222,14 +301,14 @@ class Preview(unittest.TestCase):
         window.play(automatic=False)
         canvas = window.canvas
         self.assertEqual(canvas.virtual_size, (320, 240))
-        self.assertEqual(canvas.render_frame().size().toTuple(), (432, 243))
+        self.assertEqual(canvas.render_frame().size().toTuple(), (320, 240))
         self.assertEqual(canvas.visible_message, "")
         self.assertFalse(canvas.message_waiting)
         window.frame(.04)
         self.assertEqual(canvas.visible_message, "か\u3099")
         window.frame(.08)
         self.assertEqual(canvas.visible_message, "か\u3099😀")
-        guide_pixel = (374, 205)
+        guide_pixel = (267, 209)
         self.assertNotEqual(canvas.render_frame().pixelColor(*guide_pixel).name(), "#344969")
 
         QTest.keyClick(canvas, Qt.Key.Key_Return)
@@ -263,6 +342,10 @@ class Preview(unittest.TestCase):
         self.assertAlmostEqual(voice.player.playbackRate(), 1.1)
         audio.set_gain("qt", .5)
         self.assertAlmostEqual(voice.output.volume(), .125)
+        states = QMediaPlayer.PlaybackState
+        audio.set_paused(True)
+        self.assertNotEqual(voice.player.playbackState(), states.PlayingState)
+        audio.set_paused(False)
         audio.stop("qt")
         self.assertFalse(audio.voices)
 

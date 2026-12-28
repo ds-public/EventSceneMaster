@@ -2,7 +2,7 @@
 
 手順の参考: SpriteMaster sprite_master/gui/start.py
 コミット: 0e748e06387244224fe918f501c840e22a612c3c
-変更点: フォルダを作るときに、想定解像度と名称変換を決めて初期化する。
+変更点: フォルダを作るときに、解像度と名称変換を決めて初期化する。
 """
 
 from datetime import datetime
@@ -25,6 +25,7 @@ from . import menu_icons
 from .preferences import preferences
 from .project_file import MEMO_LENGTH, NAME_LENGTH, SUFFIX, project_file, read_project, saved_at
 from .qt_dialogs import FileDialog
+from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
 from .tips import put, put_menu
@@ -165,7 +166,7 @@ class Describe(QDialog):
 
 
 class NewProject(Describe):
-    """プロジェクト名、フォルダ名、想定解像度、名称変換を決めて作る。"""
+    """プロジェクト名、フォルダ名、解像度、名称変換を決めて作る。"""
 
     title, accept_text, accept_tip = "新規にプロジェクトを作成する", "プロジェクト作成", "フォルダと管理ファイルを作ります"
 
@@ -176,20 +177,20 @@ class NewProject(Describe):
     def add_rows(self):
         self.folder = QLineEdit(maxLength=NAME_LENGTH, placeholderText="半角英数字、ハイフン、アンダースコア")
         self.width_box, self.height_box = QSpinBox(), QSpinBox()
-        for box, value in ((self.width_box, 384), (self.height_box, 216)):
-            box.setRange(1, 2_147_483_647)
+        for box, value in zip((self.width_box, self.height_box), DEFAULT_RESOLUTION):
+            box.setRange(1, MAX_RESOLUTION)
             box.setSuffix(" px")
             box.setValue(value)
         self.conversion = QComboBox()
         for key, label in TEXT_CONVERSIONS.items():
             self.conversion.addItem(label, key)
         put(self.folder, "作るフォルダの名前。半角英数字、ハイフン、アンダースコアを使えます")
-        put(self.width_box, "ゲームの画面の幅。プレビューの広さと、位置の基準になります")
-        put(self.height_box, "ゲームの画面の高さ。プレビューの広さと、位置の基準になります")
+        put(self.width_box, "ゲームの画面の幅。プレビューの広さと、位置の基準になります。後から変えられます")
+        put(self.height_box, "ゲームの画面の高さ。プレビューの広さと、位置の基準になります。後から変えられます")
         put(self.conversion, "画面に表示する命令の名前。後から変えられます")
         self.target = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-        for label, widget in (("プロジェクトフォルダ名", self.folder), ("説明", self.memo), ("想定解像度の幅", self.width_box),
-                              ("想定解像度の高さ", self.height_box), ("名称変換", self.conversion),
+        for label, widget in (("プロジェクトフォルダ名", self.folder), ("説明", self.memo), ("解像度の幅", self.width_box),
+                              ("解像度の高さ", self.height_box), ("名称変換", self.conversion),
                               ("作成先", self.target)):
             self.layout_.addRow(label, widget)
         self.folder.textChanged.connect(self.check)
@@ -283,7 +284,7 @@ class Start(QDialog):
         self.notice.setStyleSheet("color: #D9534F;")
         layout.addWidget(self.notice)
         for text, tip, action in (
-                ("新規にプロジェクトを作成する", "フォルダを作る場所を選び、プロジェクトの名前と想定解像度を決めます", self.create),
+                ("新規にプロジェクトを作成する", "フォルダを作る場所を選び、プロジェクトの名前と解像度を決めます", self.create),
                 ("リストに無い既存のプロジェクトフォルダを選ぶ",
                  f"プロジェクトフォルダの中の *{SUFFIX} を選びます。開いたものは、次からリストに出ます", self.browse)):
             button = put(QPushButton(text, autoDefault=False), tip)

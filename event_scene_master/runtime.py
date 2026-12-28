@@ -215,7 +215,8 @@ class EventRuntime(_Commands):
         self._passed_at = None
         self._steps = 0
         self._serial = 0
-        self._current = None
+        # 最後に始めた行（スクリプトの ID、行、命令）
+        self.current = None
         self._size = (0, 0)
 
     def emit(self, event, /, **data):
@@ -278,6 +279,16 @@ class EventRuntime(_Commands):
         self._answered()
         self.goto(choices[index]["label"])
         return True
+
+    @property
+    def calls(self):
+        """Call の呼び出し元。外側から順に並べる。"""
+        return tuple(script["scriptId"] for script, _ in self.stack)
+
+    @property
+    def bgm(self):
+        """再生中の BGM の data。なければ None。"""
+        return next((item.data for item in self.operations.values() if item.channel == ("bgm",)), None)
 
     def media_finished(self, operation_id):
         """音声の再生が終わったことを受け取る。"""
@@ -448,7 +459,7 @@ class EventRuntime(_Commands):
                 self._finish(RuntimeResult("completed"))
             return
         row = rows[self.index]
-        self._current = self.script["scriptId"], self.index, row["command"]
+        self.current = self.script["scriptId"], self.index, row["command"]
         labels = {item["label"]: 1 for item in rows if item.get("label")}
         for code, _, message in self._checker.row(row, labels):
             raise PlaybackError(code, message)
@@ -461,9 +472,8 @@ class EventRuntime(_Commands):
         self.emit("prompt", prompt=None)
 
     def _fail(self, error):
-        script, row, command = self._current or ("", None, "")
-        calls = tuple(item[0]["scriptId"] for item in self.stack)
-        self._finish(RuntimeResult("error", RuntimeIssue(error.code, str(error), script, row, command, calls)))
+        script, row, command = self.current or ("", None, "")
+        self._finish(RuntimeResult("error", RuntimeIssue(error.code, str(error), script, row, command, self.calls)))
 
     def _finish(self, result):
         """音声、処理、表示をすべて片付ける。"""

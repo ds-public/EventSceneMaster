@@ -42,6 +42,8 @@ def read_backup(store, revision):
             if (check_script(entry["script"])["scriptId"] != entry["scriptId"] or not isinstance(entry["fileId"], str)
                     or not isinstance(entry["deploy"], bool)):
                 return None
-        return datetime.fromisoformat(value["savedAt"]), value["scripts"], check_shared(value["shared"])
+        # 解像度を変えられるようになる前の控えには、解像度がない
+        shared = {"resolution": store.inspect()["resolution"], **value["shared"]}
+        return datetime.fromisoformat(value["savedAt"]), value["scripts"], check_shared(shared)
     except (OSError, ValueError, KeyError, TypeError):
         return None

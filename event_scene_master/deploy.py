@@ -32,7 +32,7 @@ def _documents(snapshot: dict) -> dict[str, dict]:
         raise ProjectError("too_many_scripts", "出力できるスクリプトは 1000 件までです。")
     ids = {entry["scriptId"] for entry in entries}
     documents = {
-        _SETTINGS: {"formatVersion": VERSION, "resolution": snapshot["resolution"], **shared["settings"],
+        _SETTINGS: {"formatVersion": VERSION, "resolution": shared["resolution"], **shared["settings"],
                     "events": [name for name in shared["events"] if name in ids]},
         _ASSETS: {"formatVersion": VERSION, "assets": shared["assets"]},
         _EFFECTS: {"formatVersion": VERSION, "effects": {
@@ -59,7 +59,7 @@ def _read(root: Path, name: str) -> dict:
 
 
 def _load(root: Path) -> dict:
-    """出力を読み、参照を確かめる。{"scripts", "shared", "resolution", "warnings"}"""
+    """出力を読み、参照を確かめる。{"scripts", "shared", "warnings"}"""
     settings = _read(root, _SETTINGS)
     folder = root / _SCRIPTS
     if not folder.is_dir():
@@ -70,7 +70,7 @@ def _load(root: Path) -> dict:
         if not match or not item.is_dir():
             raise ProjectError("invalid_deployment", "スクリプトのフォルダの名前が正しくありません。", str(item))
         scripts.append(check_script(_read(root, f"{_SCRIPTS}/{item.name}/{match[1]}.json")))
-    shared = {**new_shared(),
+    shared = {**new_shared(), "resolution": settings.get("resolution"),
               "settings": {key: settings.get(key) for key in ("viewportPivot", "executionLimits")},
               "events": settings.get("events"), "assets": _read(root, _ASSETS).get("assets"),
               "effects": {name: {"memo": "", **effect} for name, effect in _read(root, _EFFECTS).get("effects", {}).items()}}
@@ -82,7 +82,7 @@ def _load(root: Path) -> dict:
     warnings = [{"code": "excluded_reference", "scriptId": script["scriptId"], "row": row, "targetScriptId": target,
                  "message": f"参照先「{target}」は、デプロイに含まれていません。"}
                 for script in scripts for row, target in references(script, "script") if target not in checker.ids]
-    return {"scripts": scripts, "shared": shared, "resolution": settings.get("resolution"), "warnings": warnings}
+    return {"scripts": scripts, "shared": shared, "warnings": warnings}
 
 
 def read_deployment(output: Path) -> dict:

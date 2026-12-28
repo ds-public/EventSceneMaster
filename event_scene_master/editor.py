@@ -19,7 +19,7 @@ from .commands import COMMANDS
 from .deploy import deploy
 from .document import Document, State
 from .editor_dialogs import (
-    AssetPicker, AssetSettings, EffectEditor, NameEditor, RootSettings, ScriptSettings, confirm,
+    AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, confirm,
 )
 from .editor_fields import RowForm
 from .preferences import preferences
@@ -27,7 +27,7 @@ from .preview import PreviewWindow, show_in_work_area
 from .preview_audio import QtAudio
 from .project_file import read_project
 from .qt_dialogs import FileDialog
-from .script import Checker, check_row, first_script, script_role
+from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, Checker, check_row, first_script, script_role
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore
@@ -68,7 +68,8 @@ class EditorWindow(QWidget):
         self.revision = None
         self.active_id = None
         self.locked = self._syncing = self._polling = self._loaded = False
-        self._form = self._preview = self._snapshot = None
+        self._form = self._preview = self._snapshot = self._running = self._preview_place = None
+        self.preview_zoom = 0
         self._problems = []
         self.backup_interval = backup_interval if backup_interval in BACKUP_INTERVALS else DEFAULT_BACKUP_INTERVAL
         self.next_root = None
@@ -113,7 +114,8 @@ class EditorWindow(QWidget):
         layout.addLayout(bar)
         self._buttons(bar, ("画面演出…", self.edit_effects, "暗転など、画面全体の演出を作り、試し再生します"),
                       ("命令の名前…", self.edit_names, "この画面に表示する、命令や入力欄の名前を変えます"),
-                      ("素材のフォルダ…", self.edit_roots, "スプライトと音声を置いたフォルダを決めます"))
+                      ("素材のフォルダ…", self.edit_roots, "スプライトと音声を置いたフォルダを決めます"),
+                      ("解像度…", self.edit_resolution, "イベントを表示する画面の広さを決めます。スクリプトの位置の基準になります"))
         bar.addStretch()
         self.save_button = self._buttons(bar, ("保存", self.save, MENU_TIPS["プロジェクトを保存"], "保存していない変更がありません"),
                                          ("デプロイ", self.export, MENU_TIPS["デプロイ"]), None)[self.save]
@@ -487,7 +489,7 @@ class EditorWindow(QWidget):
                 found.setdefault(item.row, []).append(item)
         self._syncing = True
         self.table.script.show(self.rows, found, self.names, document.shared["effects"],
-                               lambda kind, row: titles(self.checker.candidates(kind, row) or {}))
+                               lambda kind, row: titles(self.checker.candidates(kind, row) or {}), self._running_row())
         chosen = chosen or ([0] if self.rows else [])
         if chosen != self.table.chosen():
             self.table.choose(chosen)
@@ -857,8 +859,12 @@ class EditorWindow(QWidget):
     # --- 共有データの画面 ---
 
     def edit_effects(self):
-        EffectEditor(self, self.document, self._snapshot["resolution"]).exec()
+        EffectEditor(self, self.document).exec()
         self.refresh()
+
+    def edit_resolution(self):
+        if ResolutionSettings(self, self.document).exec():
+            self.refresh()
 
     def edit_roots(self):
         changed = RootSettings(self, self.document, self.store.root).exec() == QDialog.DialogCode.Accepted
@@ -906,16 +912,25 @@ class EditorWindow(QWidget):
         self.player.halt()
         self._close_preview()
         snapshot = {**self._snapshot, "scripts": self.document.scripts, "shared": self.document.shared}
-        self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names, parent=self)
+        self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names, parent=self, zoom=self.preview_zoom)
         self._preview.scripts.setCurrentIndex(self._preview.scripts.findData(self.active_id))
         self._preview.failed.connect(self._preview_failed)
         self._preview.values_changed.connect(self._values_changed)
-        show_in_work_area(self._preview, anchor=self)
+        self._preview.zoom_changed.connect(self._zoom_changed)
+        self._preview.locate_requested.connect(self._show_running)
+        self._preview.pause_changed.connect(lambda on: on or self._clear_running())
+        if self._preview_place is not None:
+            # 前に閉じたときの位置と広さで開く
+            self._preview.restoreGeometry(self._preview_place)
+            self._preview.show()
+        else:
+            show_in_work_area(self._preview, anchor=self)
         if start:
             self._preview.play(self.active_id)
 
     def _close_preview(self):
         if self._preview is not None:
+            self._preview_place = self._preview.saveGeometry()
             self._preview.close()
             # この画面に属しているため、参照をなくすだけでは残る
             self._preview.deleteLater()
@@ -924,6 +939,44 @@ class EditorWindow(QWidget):
     def _preview_failed(self, script_id, row):
         if self.document.entry(script_id) is not None and row < len(self.document.rows(script_id)):
             self.open_script(script_id, row)
+
+    def _zoom_changed(self, zoom):
+        self.preview_zoom = zoom
+        self.keep_preview_zoom(zoom)
+
+    def keep_preview_zoom(self, zoom):
+        """次の起動でも同じ表示タイプにする。run_editor で差し替える。"""
+
+    def _show_running(self, script_id, index):
+        """プレビューで一時停止した行を開き、赤く示す。"""
+        played = next(entry for entry in self._preview.playing if entry["scriptId"] == script_id)["script"]["rows"]
+        self._running = script_id, index, played
+        found = self._running_row(script_id)
+        if found is None:
+            self.status_line.setText(f"「{script_id}」の {index + 1} 行目は、再生を始めた後に変わったため、示せません")
+            return
+        self.open_script(script_id, found)
+        self.activateWindow()
+
+    def _running_row(self, script_id=None):
+        """赤く示す行の、編集中のスクリプトでの番号。行の追加や移動に合わせる。"""
+        script_id = script_id or self.active_id
+        if self._running is None or self._running[0] != script_id:
+            return None
+        _, index, before = self._running
+        rows = self.document.rows(script_id)
+        found = next((number for number, row in enumerate(rows) if row is before[index]), None)
+        if found is None and len(rows) == len(before) and rows[index]["command"] == before[index]["command"] and all(
+                pair[0] == pair[1] for number, pair in enumerate(zip(rows, before)) if number != index):
+            # その行の値だけを変えた
+            found = index
+        self._running = None if found is None else (script_id, found, rows)
+        return found
+
+    def _clear_running(self):
+        if self._running is not None:
+            self._running = None
+            QTimer.singleShot(0, self, lambda: self.refresh(form=False))
 
     def _values_changed(self, values):
         self.document.set_shared("previewValues", values, key="previewValues")
@@ -961,13 +1014,19 @@ class EditorWindow(QWidget):
         super().closeEvent(event)
 
 
+def _chosen_zoom(settings):
+    """覚えているプレビューの表示タイプ。読めない値は「全体」になる。"""
+    text = settings.value("previewZoom", "", str)
+    return int(text) if text.isdecimal() else 0
+
+
 def _new_project_resolution():
     dialog = QDialog()
     dialog.setWindowTitle("新規ゲームプロジェクト")
     form = QFormLayout(dialog)
     width, height = QSpinBox(), QSpinBox()
-    for control, label, default in ((width, "幅", 384), (height, "高さ", 216)):
-        control.setRange(1, 2_147_483_647)
+    for control, label, default in zip((width, height), ("幅", "高さ"), DEFAULT_RESOLUTION):
+        control.setRange(1, MAX_RESOLUTION)
         control.setSuffix(" px")
         control.setValue(default)
         form.addRow(label, put(control, f"ゲームの画面の{label}"))
@@ -1037,6 +1096,8 @@ def run_editor(store=None, *, initialize=False):
             continue
         remember(root)
         window.keep_backup_interval = lambda minutes: settings.setValue("backup", minutes)
+        window.preview_zoom = _chosen_zoom(settings)
+        window.keep_preview_zoom = lambda zoom: settings.setValue("previewZoom", zoom)
         window.keep_theme = lambda name: settings.setValue(THEME, name)
         window.keep_tips = lambda on: settings.setValue(SETTING, on)
         show_in_work_area(window)

@@ -68,13 +68,16 @@ class ScriptModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows, self.problems, self.names, self.effects, self.titled = [], {}, None, {}, None
+        # プレビューで一時停止した行
+        self.running = None
 
-    def show(self, rows, problems, names, effects, titled):
-        """problems は {行: [問題]}。行の数が同じなら、選択を保ったまま描き直す。"""
+    def show(self, rows, problems, names, effects, titled, running=None):
+        """problems は {行: [問題]}、running は赤く示す行。行の数が同じなら、選択を保ったまま描き直す。"""
         same = len(rows) == len(self.rows)
         if not same:
             self.beginResetModel()
         self.rows, self.problems, self.names, self.effects, self.titled = rows, problems, names, effects, titled
+        self.running = running
         if not same:
             self.endResetModel()
         elif rows:
@@ -91,6 +94,8 @@ class ScriptModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if orientation == Qt.Orientation.Horizontal:
                 return HEADERS[section]
+            if section == self.running:
+                return f"▶ {section + 1}"
             return f"！{section + 1}" if section in self.problems else str(section + 1)
         if role == Qt.ItemDataRole.TextAlignmentRole and orientation == Qt.Orientation.Horizontal:
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -101,7 +106,8 @@ class ScriptModel(QAbstractTableModel):
             return None
         row, column = self.rows[index.row()], index.column()
         if role == Qt.ItemDataRole.ToolTipRole:
-            return "\n".join(item.message for item in self.problems.get(index.row(), ())) or None
+            notes = ["プレビューで実行中の行（一時停止中）"] if index.row() == self.running else []
+            return "\n".join(notes + [item.message for item in self.problems.get(index.row(), ())]) or None
         if role == PARTS and column == PARAMETERS:
             return self._summary(row)
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
@@ -162,10 +168,15 @@ class _Delegate(QStyledItemDelegate):
         row = model.rows[index.row()]
         command = COMMANDS.get(row["command"])
         option = QStyleOptionViewItem(option)
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        running = index.row() == model.running
+        # 実行中の行は、選んでいなくても、選んだ行と同じ描き方で赤くする
+        selected = running or bool(option.state & QStyle.StateFlag.State_Selected)
         option.state &= ~QStyle.StateFlag.State_HasFocus
         # 文字の位置をずらすときに、一緒に変わらないようにする
         rect = QRect(option.rect)
+        if running:
+            option.palette.setColor(QPalette.ColorRole.Highlight, QColor(tint["running"]))
+            option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor("white"))
         painter.save()
         if index.row() in model.problems and not selected:
             painter.fillRect(rect, QColor(tint["error_back"]))

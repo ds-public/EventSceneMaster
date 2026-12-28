@@ -246,6 +246,20 @@ except ProjectError as error:
         self.cli("effect-remove", "dark", token=token)
         self.assertEqual(self.cli("inspect", token=token)["shared"]["events"], [])
 
+    def test_resolution(self):
+        """確定するまで、公開中の解像度は変わらない。"""
+        token = self.start()
+        self.cli("resolution-set", "--width", "0", "--height", "360", token=token, error="invalid_resolution")
+        self.cli("resolution-set", "--width", "640", "--height", "360", token=token)
+        self.assertEqual(self.cli("inspect", token=token)["resolution"], {"width": 640, "height": 360})
+        self.cli("session-end", token=token)
+        self.assertEqual(self.cli("inspect")["resolution"], {"width": 384, "height": 216})
+        token = self.start()
+        self.cli("resolution-set", "--width", "640", "--height", "360", token=token)
+        self.cli("commit", token=token)
+        self.cli("session-end", token=token)
+        self.assertEqual(self.cli("inspect")["resolution"], {"width": 640, "height": 360})
+
     def test_commands_need_no_project(self):
         result = subprocess.run([sys.executable, "-m", "event_scene_master", "commands"], capture_output=True, timeout=15)
         found = json.loads(result.stdout)["result"]["commands"]

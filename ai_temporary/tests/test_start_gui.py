@@ -226,7 +226,7 @@ class StartGui(unittest.TestCase):
                 opened.folder.setText(folder)
                 self.assertFalse(opened.accept_button.isEnabled())
             opened.folder.setText("New_1")
-            opened.width_box.setValue(640)
+            opened.width_box.setValue(800)
             opened.conversion.setCurrentIndex(1)
             opened.finish()
             return opened.result()
@@ -236,7 +236,7 @@ class StartGui(unittest.TestCase):
         made = self.root / "New_1"
         self.assertEqual(dialog.path, str(made))
         found = ProjectStore(made).inspect()
-        self.assertEqual((found["resolution"], found["textConversion"]), ({"width": 640, "height": 216}, "TextConversion/ja.json"))
+        self.assertEqual((found["resolution"], found["textConversion"]), ({"width": 800, "height": 360}, "TextConversion/ja.json"))
         self.assertEqual(read_project(made)["textConversion"], "TextConversion/ja.json")
         picked = self.replace(patch.object(start.FileDialog, "getOpenFileName"))
         for file in ("New_1.esm.json", ".EventSceneMaster/Project.sqlite3"):

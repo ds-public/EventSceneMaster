@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 from event_scene_master import start, tips
 from event_scene_master.commands import COMMANDS
 from event_scene_master.editor import EditorWindow
-from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, RootSettings, ScriptSettings
+from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings
 from event_scene_master.preview import PreviewWindow
 from event_scene_master.script_table import CommandPicker
 from event_scene_master.system_folder import VARIABLE
@@ -64,10 +64,9 @@ class TipsTest(unittest.TestCase):
     def test_everything_is_described(self):
         """操作できるすべての部品とメニューの項目に、説明がある。"""
         editor, document, root = self.editor, self.editor.document, self.store.root
-        resolution = {"width": 384, "height": 216}
         windows = [editor, ScriptSettings(editor, document), RootSettings(editor, document, root),
                    AssetPicker(editor, document, root, "sounds", "se"), AssetSettings(editor, document, root, "音"),
-                   EffectEditor(editor, document, resolution), NameEditor(editor, editor.names, None),
+                   EffectEditor(editor, document), ResolutionSettings(editor, document), NameEditor(editor, editor.names, None),
                    CommandPicker(editor.names, editor), PreviewWindow(self.store), start.Start([str(root)], editor),
                    start.Describe(editor), start.NewProject(editor, self.root)]
         for window in windows:

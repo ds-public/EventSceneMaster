@@ -98,11 +98,17 @@ class _Voice(QObject):
         self.decoder = None
         self.buffer = None
         self.chunks = BytesIO()
-        self.closed = False
+        self.closed = self.paused = False
 
     def set_gain(self, gain):
         """フェードの途中の大きさ（0 から 1）を、指定した音量に掛ける。"""
         self.output.setVolume(self.data["volume"] * gain)
+
+    def set_paused(self, on):
+        self.paused = on
+        # 左右の位置を変える音は、準備が終わってから鳴らす
+        if self.decoder is None or self.buffer is not None:
+            self.player.pause() if on else self.player.play()
 
     def play(self):
         if self.data["loop"] and self.loop is None:
@@ -150,7 +156,8 @@ class _Voice(QObject):
         self.buffer.setData(wav.getvalue())
         self.buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self.player.setSourceDevice(self.buffer, QUrl.fromLocalFile("preview.wav"))
-        self.player.play()
+        if not self.paused:
+            self.player.play()
 
     def _position(self, position):
         if not self.closed and self.loop and position >= self.loop[1] and self.player.isSeekable():
@@ -192,6 +199,11 @@ class QtAudio(QObject):
     def set_gain(self, operation_id, gain):
         if operation_id in self.voices:
             self.voices[operation_id].set_gain(gain)
+
+    def set_paused(self, on):
+        """鳴っているすべての音を、その場で止めるか、続ける。"""
+        for voice in self.voices.values():
+            voice.set_paused(on)
 
     def stop(self, operation_id):
         voice = self.voices.pop(operation_id, None)

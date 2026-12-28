@@ -12,7 +12,7 @@ from .assets import ROOTS, AssetLibrary
 from . import project_file, working
 from .process_owner import process_identity
 from .script import (
-    Checker, ContractError, check_asset, check_effect, check_script, check_shared, fail, new_shared, read_json,
+    Checker, ContractError, check_asset, check_effect, check_resolution, check_script, check_shared, fail, new_shared, read_json,
     references, write_json,
 )
 from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
@@ -20,6 +20,8 @@ from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
 SHARED = "Shared.json"
 # 管理ファイルに置く共有データ
 _IN_PROJECT_FILE = "events", "roots"
+# 版ごとの Shared.json に入れない共有データ。解像度は Project.sqlite3 に置く
+_ELSEWHERE = (*_IN_PROJECT_FILE, "resolution")
 
 
 class ProjectError(ValueError):
@@ -122,8 +124,7 @@ class ProjectStore:
     def initialize(self, width: int, height: int, text_conversion: str = "none",
                    name: str = "", memo: str = "") -> dict:
         """空のプロジェクトと初期設定を作成する。"""
-        if any(type(value) is not int or value <= 0 for value in (width, height)):
-            raise ProjectError("invalid_resolution", "想定解像度は正の整数で指定してください。")
+        check_resolution({"width": width, "height": height})
         if text_conversion not in TEXT_CONVERSIONS:
             raise ProjectError("invalid_text_conversion", "名称変換を指定してください。")
         with self._transaction(create=True) as db:
@@ -183,6 +184,7 @@ class ProjectStore:
             shared = new_shared()
         else:
             shared = {**read_json((folder / SHARED).read_bytes()), **{key: new_shared()[key] for key in _IN_PROJECT_FILE}}
+        shared["resolution"] = {"width": project["width"], "height": project["height"]}
         values = self._project_values()
         shared["events"] = values.get("events", [])
         shared["roots"] = {**shared["roots"], **values.get("roots", {})}
@@ -354,7 +356,7 @@ class ProjectStore:
             self._authorize(session, token)
             draft = json.loads(session["draft"]) if session else self._committed(db)
             return {
-                "resolution": {"width": project["width"], "height": project["height"]},
+                "resolution": draft["shared"]["resolution"],
                 "textConversion": self._project_values().get("textConversion", ""),
                 "revision": project["revision"], "draft": session is not None, **draft,
             }
@@ -432,6 +434,12 @@ class ProjectStore:
         def update(scripts, shared):
             shared["roots"].update(roots)
             return {"roots": shared["roots"]}
+        return self._edit(token, update)
+
+    def set_resolution(self, token: str, width: int, height: int) -> dict:
+        def update(scripts, shared):
+            shared["resolution"] = check_resolution({"width": width, "height": height})
+            return {"resolution": shared["resolution"]}
         return self._edit(token, update)
 
     def set_asset(self, token: str, asset_id: str, kind: str, path: str) -> dict:
@@ -512,7 +520,7 @@ class ProjectStore:
         directory.mkdir(parents=True)
         for entry in scripts:
             _write_new(directory / (entry["fileId"] + ".json"), write_json(entry["script"]))
-        _write_new(directory / SHARED, write_json({key: item for key, item in shared.items() if key not in _IN_PROJECT_FILE}))
+        _write_new(directory / SHARED, write_json({key: item for key, item in shared.items() if key not in _ELSEWHERE}))
         return [{key: entry[key] for key in ("scriptId", "fileId", "deploy")} for entry in scripts]
 
     def _publish(self, db: sqlite3.Connection, revision: str, manifest: list[dict]) -> None:
@@ -540,6 +548,7 @@ class ProjectStore:
         revision = uuid4().hex
         manifest = self._write_revision(revision, scripts, shared)
         self._authorize(self._session(db), token, required=token is not None)
+        db.execute("UPDATE project SET width = :width, height = :height WHERE id = 1", shared["resolution"])
         self._publish(db, revision, manifest)
         # 書けなければ、保存全体を取り消す。
         self._write_project(**{key: shared[key] for key in _IN_PROJECT_FILE})

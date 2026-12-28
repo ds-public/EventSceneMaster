@@ -17,8 +17,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox, QSpinBox
 
 from event_scene_master.__main__ import _parse, _run
+from event_scene_master.backup import read_backup
 from event_scene_master.editor import EditorWindow, _chosen_interval
-from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, RootSettings, ScriptSettings
+from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings
 from event_scene_master.preview import show_in_work_area
 from event_scene_master.script_table import LABEL, MEMO, CommandPicker
 from event_scene_master.storage import ProjectStore
@@ -340,6 +341,73 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.editor._preview.canvas.message, "値の未保存")
         self.assertEqual(self.saved_text(), "初期版")
 
+    def test_running_row_is_marked_until_resumed(self):
+        """一時停止した行を赤く示す。行が動いても追い、続きを再生したら消す。"""
+        editor, opened = self.editor, lambda: self.app.processEvents()
+        editor.document.insert_rows("opening", 1, [row("ShowMessage", text="次")])
+        editor.refresh()
+        editor.preview()
+        preview, table = editor._preview, editor.table.script
+        preview.play("opening", automatic=False)
+        self.assertFalse(preview.debug.locate.isEnabled())
+        for _ in range(2):
+            preview.acknowledge()
+        preview.pause()
+        editor.open_script("other")
+        opened()
+        self.assertIsNone(table.running)
+        preview.debug.locate.click()
+        opened()
+        self.assertEqual((editor.active_id, table.running, editor.table.chosen()), ("opening", 1, [1]))
+        self.assertEqual(table.headerData(1, Qt.Orientation.Vertical), "▶ 2")
+        editor.document.set_parameters("opening", 1, {"text": "直した"})
+        editor.refresh()
+        self.assertEqual(table.running, 1)
+        editor.document.insert_rows("opening", 0, [row("WaitAll")])
+        editor.refresh()
+        self.assertEqual(table.running, 2)
+        preview.pause(False)
+        opened()
+        self.assertIsNone(table.running)
+        preview.pause()
+        editor.document.remove_rows("opening", [2])
+        preview.debug.locate.click()
+        opened()
+        self.assertIsNone(table.running)
+        self.assertIn("変わったため", editor.status_line.text())
+
+    def test_preview_keeps_its_place_and_zoom(self):
+        kept = []
+        self.editor.keep_preview_zoom = kept.append
+        self.editor.preview()
+        self.editor._preview.resize(790, 600)
+        self.editor._preview.zooms.setCurrentIndex(1)
+        self.editor._preview.zooms.activated.emit(1)
+        self.editor.preview()
+        self.assertEqual(self.editor._preview.size().toTuple(), (790, 600))
+        self.assertEqual((self.editor._preview.canvas.zoom, kept), (1, [1]))
+
+    def test_resolution(self):
+        document = self.editor.document
+        dialog = ResolutionSettings(self.editor, document)
+        self.assertEqual((dialog.size_(), dialog.aspect.text()), ((384, 216), "16:9"))
+        dialog.preset.setCurrentIndex(1)
+        dialog.pick()
+        self.assertEqual((dialog.size_(), dialog.aspect.text()), ((320, 240), "4:3"))
+        dialog.boxes[0].setValue(300)
+        self.assertEqual(dialog.preset.currentIndex(), 0)
+        dialog.finish()
+        self.assertEqual(document.shared["resolution"], {"width": 300, "height": 240})
+        self.editor.preview()
+        self.assertEqual(self.editor._preview.canvas.virtual_size, (300, 240))
+        document.undo()
+        self.assertEqual(document.shared["resolution"]["width"], 384)
+        document.redo()
+        self.assertTrue(self.editor.save())
+        self.assertEqual(self.store.inspect()["resolution"], {"width": 300, "height": 240})
+        folder = self.store.originals / self.store.inspect()["revision"]
+        self.assertNotIn("resolution", json.loads((folder / "Shared.json").read_bytes()))
+
     def test_deploy_checkbox_and_output(self):
         tree = self.editor.script_list
         items = {item.text(0): item for item in (tree.topLevelItem(0).child(index) for index in range(2))}
@@ -483,7 +551,7 @@ class Editor(unittest.TestCase):
 
     def test_effects(self):
         self.add("ScreenEffect", effect="dark")
-        dialog = EffectEditor(self.editor, self.editor.document, {"width": 384, "height": 216})
+        dialog = EffectEditor(self.editor, self.editor.document)
         dialog.add()
         dialog.name.setText("赤い光")
         dialog.name.textEdited.emit("赤い光")
@@ -650,6 +718,16 @@ class Editor(unittest.TestCase):
             settings.sync()
             self.assertEqual(_chosen_interval(QSettings(path, QSettings.Format.IniFormat)), expected)
 
+    def test_backup_without_resolution_is_readable(self):
+        """解像度を変えられるようになる前の控えも、今の解像度で読む。"""
+        self.edit("古い控え")
+        self.editor.backup()
+        backup = self.store.editor / "Backup.json"
+        value = json.loads(backup.read_bytes())
+        del value["shared"]["resolution"]
+        backup.write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(read_backup(self.store, self.editor.revision)[2]["resolution"], {"width": 384, "height": 216})
+
     def test_old_or_broken_backup_is_not_offered(self):
         self.edit("古い控え")
         self.editor.backup()
@@ -699,7 +777,7 @@ class Editor(unittest.TestCase):
                 self.assertEqual(_run(args), {"exitCode": 0})
                 show.call_args.args[0].close()
 
-        self.assertEqual(defaults, [384, 216])
+        self.assertEqual(defaults, [640, 360])
         store = ProjectStore(folder)
         self.assertEqual(store.inspect()["resolution"], {"width": 640, "height": 360})
         self.assertEqual(store.inspect()["textConversion"], "TextConversion/ja.json")
