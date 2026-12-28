@@ -333,7 +333,7 @@ class Checker:
         return self._candidate(item, "state", row, "unknown_state", "選んだグループのステート")
 
     def _stateParameter(self, item, parameter, row, labels):
-        return self._candidate(item, "stateParameter", row, "unknown_state_parameter", "トリガー")
+        return self._candidate(item, "stateParameter", row, "unknown_state_parameter", "変数")
 
     def _animationEvent(self, item, parameter, row, labels):
         return self._candidate(item, "animationEvent", row, "unknown_animation_event", "イベント")

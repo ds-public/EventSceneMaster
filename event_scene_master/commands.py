@@ -130,8 +130,8 @@ COMMANDS = MappingProxyType({command.id: command for command in (
                                  "マイナスにすると、つなぎ終わってから再生を始めます"),
              replace(_AWAITED, description="「待機」（WaitAll）で、動きが落ち着くまで待ちます。ループする動きに移れば、そこで落ち着いたとみなします")),
             timing="parallel", overlap="replace"),
-    Command("SetParameter", "sprite", "「ステート再生」（PlayState）で再生中の、切り替えの条件に使う値（トリガー）を変えます。", (
-        _INSTANCE, Parameter("parameter", "stateParameter", description="変えるトリガー。再生中のグループにあるものを選びます"),
+    Command("SetParameter", "sprite", "「ステート再生」（PlayState）で再生中の、切り替えの条件に使う変数の値を変えます。文章に入れる外部の値とは別です。", (
+        _INSTANCE, Parameter("parameter", "stateParameter", description="変える変数。再生中のグループにあるものを選びます"),
         Parameter("value", "stateValue", True, always_shown=True, description="新しい値。種類が「1 回だけオン」のものは、「オン」にすると、切り替えに使われたときに自動でオフに戻ります"),
         replace(_AWAITED, description="「待機」（WaitAll）で、この変更による動きが落ち着くまで待ちます")),
         timing="parallel", overlap="replace"),

@@ -1,0 +1,104 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "確認: ステート",
+	"rows": [
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年",
+				"y": 120
+			}
+		},
+		{
+			"command": "PlayState",
+			"parameters": {
+				"instance": "少年",
+				"group": "Game"
+			},
+			"memo": "ステートを省くと、最初のステート（待機）から始める"
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "ステート再生：待機から始める"
+			}
+		},
+		{
+			"command": "SetParameter",
+			"parameters": {
+				"instance": "少年",
+				"parameter": "Walking",
+				"value": true
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "「歩き中」をオン：歩きに移る"
+			}
+		},
+		{
+			"command": "SetParameter",
+			"parameters": {
+				"instance": "少年",
+				"parameter": "Attack"
+			}
+		},
+		{
+			"command": "WaitEvent",
+			"parameters": {
+				"instance": "少年",
+				"event": "命中"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "爆発"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": "攻撃が終わり、歩きに戻るまで"
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "「攻撃」のフラグをオン：命中で音を鳴らし、歩きに戻る"
+			}
+		},
+		{
+			"command": "SetParameter",
+			"parameters": {
+				"instance": "少年",
+				"parameter": "Walking",
+				"value": false
+			},
+			"memo": "続けて変えた値は、まとめて調べる"
+		},
+		{
+			"command": "SetParameter",
+			"parameters": {
+				"instance": "少年",
+				"parameter": "Jump"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "「歩き中」をオフにして「ジャンプ」のフラグをオン：跳んで、待機に戻る"
+			}
+		}
+	]
+}

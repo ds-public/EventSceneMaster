@@ -134,10 +134,10 @@ class Machine:
     def set(self, name, value=True):
         """パラメータを変える。遷移は、次の更新の始めに調べる。"""
         if name not in self.kinds:
-            raise StateError("unknown_state_parameter", f"トリガー「{name}」が、グループ「{self.group['id']}」にありません")
+            raise StateError("unknown_state_parameter", f"変数「{name}」が、グループ「{self.group['id']}」にありません")
         kind = self.kinds[name]
         if not fits(kind["type"], value):
-            raise StateError("invalid_state_value", f"トリガー「{name}」に使えない値です: {value}")
+            raise StateError("invalid_state_value", f"変数「{name}」に使えない値です: {value}")
         self.values[name] = value
         self._limits.pop(name, None)
         if kind["type"] == "Trigger" and value and "holdFrames" in kind:

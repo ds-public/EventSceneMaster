@@ -48,7 +48,7 @@ class Machines(unittest.TestCase):
                     self.assertEqual(settled, 53)
 
     def test_triggers_expire_and_are_used_once(self):
-        """移れないステートでオンにしたトリガーは、期限まで残る。"""
+        """移れないステートでオンにした変数は、期限まで残る。"""
         data = simple({"X": ("A", False), "Y": ("B", False)}, [go("X", "Y", "End", conditions=[{"parameter": "T"}])],
                       [{"id": "T", "type": "Trigger", "holdFrames": 10}])
         for wait, expected in ((9, "Y"), (10, "X")):
