@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, tween_text, value
+from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, tween_text, unused, value
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
 from .tips import put, put_choice, put_inside, put_seconds
@@ -176,6 +176,31 @@ class _TweenField(QWidget):
         return self._ends[0] if self.use.isChecked() else self.use
 
 
+class _OperandField(QWidget):
+    """固定値か、変数の今の値。"""
+
+    def __init__(self, options, current, changed):
+        super().__init__()
+        item = current if isinstance(current, dict) else {}
+        by_name = "variable" in item
+        self.kind = combo([(False, "固定値"), (True, "変数")], by_name, lambda on: on != by_name and changed({"variable" if on else "value": ""}, True))
+        self.kind.setMinimumWidth(92)
+        put(self.kind, "決まった値を使うか、変数の今の値を使うか")
+        if by_name:
+            self.field = combo(options, item["variable"], lambda name: changed({"variable": name}))
+        else:
+            self.field = QLineEdit(str(item.get("value", "")))
+            self.field.textEdited.connect(lambda text: changed({"value": text}))
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.kind)
+        layout.addWidget(self.field, 1)
+
+    def focus_target(self):
+        """表の値を押したときに移る欄。"""
+        return self.field
+
+
 class RowForm(QWidget):
     """1 行分の入力欄。値を変えるたびに changed({項目: 値}, 入力欄を作り直すか) を送る。
 
@@ -186,6 +211,8 @@ class RowForm(QWidget):
 
     changed = Signal(dict, bool)
     replace_requested = Signal()
+    # 以前の形式のラベルを消す
+    label_dropped = Signal()
 
     def __init__(self, row, names, choices, folds=None, repeats=lambda row: False, parent=None):
         super().__init__(parent)
@@ -208,6 +235,10 @@ class RowForm(QWidget):
         self.problem = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.problem.setStyleSheet(f"color: {colors()['error']}; font-weight: bold;")
         layout.addWidget(self.problem)
+        if row.get("label"):
+            drop = put(QPushButton(f"ラベル「{row['label']}」を消す"), "流れを If などで書き直してから、残っているラベルを消します")
+            drop.clicked.connect(self.label_dropped)
+            layout.addWidget(drop, 0, Qt.AlignmentFlag.AlignLeft)
         self.form = form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -225,9 +256,11 @@ class RowForm(QWidget):
             elif isinstance(widget, QComboBox):
                 put_choice(widget, parameter.description)
             else:
-                put_inside(widget, parameter.description)
+                put_inside(widget, parameter.description, "変数を選んでいません" if parameter.needs else "")
             if parameter.unit == FRAMES:
                 put_seconds(widget, parameter.description)
+            if parameter.needs:
+                widget.setProperty("tipsReason", "変数を選んでいません")
             self.controls[parameter.name] = widget
         if command:
             self._show_timing()
@@ -257,6 +290,9 @@ class RowForm(QWidget):
         self.timing_text.setText(TIMINGS[kind][0])
         for label in (self.timing_icon, self.timing_text):
             put(label, timing_tip(kind))
+        for parameter in COMMANDS[self.row["command"]].parameters:
+            if parameter.needs:
+                self.controls[parameter.name].setEnabled(not unused(self.row, parameter))
         if box := self.controls.get("awaited"):
             box.setEnabled(can_be_awaited(self.row, repeats))
             box.setProperty("tipsReason", "終わらずに繰り返すものと、時間が 0 のものは、待つかどうかを選べません")
@@ -271,7 +307,7 @@ class RowForm(QWidget):
         widget = self.controls.get(name)
         if widget is None:
             return
-        target = widget.focus_target() if isinstance(widget, _TweenField) else widget if widget.focusPolicy() != Qt.FocusPolicy.NoFocus else next(
+        target = widget.focus_target() if hasattr(widget, "focus_target") else widget if widget.focusPolicy() != Qt.FocusPolicy.NoFocus else next(
             (item for item in widget.findChildren(QWidget)
              if item.focusPolicy() != Qt.FocusPolicy.NoFocus and item.isEnabled()), widget)
         target.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -306,7 +342,7 @@ class RowForm(QWidget):
         return combo(self.choices(parameter.type, parameter, self.row), current,
                      lambda item: self._send(parameter.name, item, True))
 
-    _asset = _animation = _behavior = _instance = _label = _script = _effect = _state = _animationEvent = _reference
+    _asset = _animation = _behavior = _instance = _script = _effect = _state = _animationEvent = _reference
 
     def _parent(self, parameter, current, dependent, initial):
         """選び直すと、型が dependent の値を決め直す選択欄。initial は、新しい行から初めの値を返す関数。"""
@@ -351,7 +387,8 @@ class RowForm(QWidget):
         return _TweenField(parameter, current, self.names.parameter(parameter.name), self.folds, lambda item: self._send(parameter.name, item))
 
     def _choices(self, parameter, current):
-        items = [dict(item) for item in current if isinstance(item, dict)] if isinstance(current, list) else []
+        # 以前の形式のラベルは、結果を入れる変数を決めるまで残す
+        items = [{"text": "", **item} for item in current if isinstance(item, dict)] if isinstance(current, list) else []
         box = QWidget()
         layout = QVBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -359,8 +396,8 @@ class RowForm(QWidget):
         def send(rebuild=False):
             self._send(parameter.name, [dict(item) for item in items], rebuild)
 
-        def change(item, key, text):
-            item[key] = text
+        def change(item, text):
+            item["text"] = text
             send()
 
         def remove(index):
@@ -368,20 +405,38 @@ class RowForm(QWidget):
             send(True)
 
         def add():
-            items.append({"text": "", "label": ""})
+            items.append({"text": ""})
             send(True)
-        labels = self.choices("label", parameter, self.row)
         for index, item in enumerate(items):
-            text = put(QLineEdit(str(item.get("text", "")), placeholderText="選択肢の文"), "選択肢として表示する文")
-            text.textEdited.connect(lambda found, item=item: change(item, "text", found))
-            place = combo(labels, item.get("label", ""), lambda found, item=item: change(item, "label", found))
-            put(place, "この選択肢を選んだときに移るラベル")
-            drop = put(QPushButton("×"), "この選択肢を削除します")
+            text = put(QLineEdit(str(item["text"]), placeholderText="選択肢の文"), "選択肢として表示する文。%名前% と書くと、変数の値に置き換わります")
+            text.textEdited.connect(lambda found, item=item: change(item, found))
+            drop = put(QPushButton("×"), "この選択肢を削除します。後の選択肢の番号が変わります")
             drop.setFixedWidth(28)
             drop.clicked.connect(lambda _, index=index: remove(index))
-            layout.addWidget(_pair(text, drop))
-            layout.addWidget(_pair(QLabel("　→"), place))
+            layout.addWidget(_pair(QLabel(f"{index + 1}:"), text, drop))
         plus = put(QPushButton("選択肢を追加"), "選択肢を、終わりに加えます")
         plus.clicked.connect(lambda _: add())
         layout.addWidget(plus, 0, Qt.AlignmentFlag.AlignLeft)
         return box
+
+    def _variable(self, parameter, current):
+        """値を変える項目では、新しい名前も入力できる。"""
+        options = self.choices(parameter.type, parameter, self.row)
+        if not parameter.writes:
+            first = [] if parameter.required else [("", "（条件なし）", "いつも実行します")]
+            return combo(first + options, current, lambda item: self._send(parameter.name, item))
+        box = _guard(QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert))
+        box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        for name, text, tip in options:
+            box.addItem(text, name)
+            box.setItemData(box.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        # 入力の途中で、似た名前に置き換えない
+        box.setCompleter(None)
+        box.setCurrentIndex(-1)
+        box.setEditText(str(current))
+        box.lineEdit().setPlaceholderText("選ぶか、新しい名前を入力")
+        box.editTextChanged.connect(lambda text: self._send(parameter.name, text.strip()))
+        return box
+
+    def _operand(self, parameter, current):
+        return _OperandField(self.choices("variable", parameter, self.row), current, lambda item, rebuild=False: self._send(parameter.name, item, rebuild))

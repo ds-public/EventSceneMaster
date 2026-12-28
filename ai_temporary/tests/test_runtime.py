@@ -2,13 +2,18 @@
 
 import unittest
 
-from runtime_support import goto, row, runner, script, shared
+from runtime_support import AGAIN, ALWAYS, FOREVER, fixed, row, runner, script, shared, var, variable, when
 
+LOG_I = row("ShowMessage", text="%i%")
 ADD = row("AddSprite", asset="actor", instance="a")
 
 
 def last(events, kind):
     return next(event for event in reversed(events) if event["type"] == kind)
+
+
+def log(text):
+    return row("ShowMessage", text=str(text))
 
 
 class Runtime(unittest.TestCase):
@@ -51,7 +56,7 @@ class Runtime(unittest.TestCase):
         return places
 
     def test_breakpoints(self):
-        rows = script("A", row("Call", script="B"), goto("先"), row("RemoveSprite", instance="ない"), row("WaitAll", "先"), row("Wait", duration=1), row("Return")), \
+        rows = script("A", row("Call", script="B"), row("StopBgm"), row("WaitAll"), row("WaitAll"), row("Wait", duration=1), row("Return")), \
             script("B", ADD, row("Return"))
         cases = (({("A", 0, "before"), ("A", 0, "after")}, [("A", 0, "before"), ("A", 0, "after")]),
                  # Call の直後は、呼んだ先から戻ったとき。直後と次の直前が重なれば 1 回だけ
@@ -72,12 +77,12 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(engine.result.status, "completed")
 
     def test_breakpoint_in_a_loop_never_reaches_the_limit(self):
-        engine, _ = runner(script("A", row("WaitAll", "頭"), goto("頭")), data=shared(settings={
+        engine, _ = runner(script("A", ALWAYS, FOREVER, AGAIN), data=shared(settings={
             "viewportPivot": {"x": 0, "y": 0}, "executionLimits": {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 5, "maxCallDepth": 4}}))
-        engine.breaks = {("A", 0, "before")}
+        engine.breaks = {("A", 1, "before")}
         engine.advance(0)
         for _ in range(20):
-            self.assertEqual(engine.broken, ("A", 0, "before"))
+            self.assertEqual(engine.broken, ("A", 1, "before"))
             engine.resume()
         engine.cancel()
         self.assertIsNone(engine.broken)
@@ -189,18 +194,95 @@ class Runtime(unittest.TestCase):
         engine.advance(.5)
         self.assertEqual(engine.sprites["a"]["position"], [50, 0])
 
-    def test_choices_go_to_the_label(self):
-        ask = row("ShowChoices", "問", text="？", choices=[{"text": "%名%", "label": "終"}, {"text": "もう一度", "label": "問"}])
-        engine, _ = runner(script("A", ask, row("ShowMessage", text="飛ばす"), row("ShowMessage", "終", text="100%%")), inputs={"名": 7})
+    def test_choices_put_the_number_in_the_variable(self):
+        ask = row("ShowChoices", text="？", choices=[{"text": "%名%"}, {"text": "もう一度"}], result="答")
+        engine, _ = runner(script("A", row("SetVariable", variable="答"), when("While", "答", "notEqual"), ask, AGAIN, row("ShowMessage", text="100%%")),
+                           data=shared(variables={"名": variable()}), inputs={"名": "7"})
         engine.advance(0)
         self.assertEqual(engine.prompt["choices"][0]["text"], "7")
         self.assertFalse(engine.acknowledge() or engine.choose(5))
         engine.choose(1)
+        self.assertEqual((engine.working, engine.places["答"]), ({"答": "2"}, ("A", 2)))
         engine.advance(1)
         self.assertEqual(engine.prompt["text"], "？")
         engine.choose(0)
         engine.advance(2)
         self.assertEqual(engine.prompt["text"], "100%")
+
+    def trace(self, *rows, others=(), **variables):
+        """(終わり方, 表示した文をつないだもの, 実行処理)"""
+        engine, _ = runner(script("A", *rows), *others, data=shared(variables={name: variable(value) for name, value in variables.items()}))
+        shown = ""
+        while engine.advance(0) is None:
+            shown += engine.prompt["text"]
+            engine.acknowledge()
+        return engine.result.error.code if engine.result.error else engine.result.status, shown, engine
+
+    def test_if_takes_one_branch(self):
+        rows = [when("If", "x"), log(1), when("ElseIf", "x", value="2"), log(2), when("ElseIf", "x", "greater", "1"), log(3), row("Else"), log(4), row("EndIf"), log(9)]
+        for value, expected in (("1", "19"), ("1.0", "19"), ("2", "29"), ("5", "39"), ("0", "49")):
+            with self.subTest(value):
+                self.assertEqual(self.trace(*rows, x=value)[:2], ("completed", expected))
+        self.assertEqual(self.trace(*rows, x="あ")[0], "invalid_value")
+        # 中が空の部分、Else のない If
+        self.assertEqual(self.trace(when("If", "x"), when("ElseIf", "x"), log(1), row("Else"), log(2), row("EndIf"), log(3), x="1")[1], "3")
+        self.assertEqual(self.trace(when("If", "x"), log(1), row("EndIf"), log(2), x="0")[1], "2")
+
+    def test_for(self):
+        def loop(first, last, step="1", *inside, **variables):
+            status, trace, engine = self.trace(row("For", variable="i", from_=fixed(first), to=fixed(last), step=fixed(step)), LOG_I, *inside, row("EndFor"), **variables)
+            return status, trace, engine.working.get("i")
+        for given, expected in ((("1", "3"), ("completed", "123", "4")), (("3", "1", "-1"), ("completed", "321", "0")), (("5", "1"), ("completed", "", "5")),
+                                (("0", "1", "0.5"), ("completed", "00.51", "1.5")), (("2", "2"), ("completed", "2", "3")),
+                                (("1", "9", "1", when("Break", "i", value="2")), ("completed", "12", "2")),
+                                (("1", "3", "1", row("Break")), ("completed", "1", "1")),
+                                (("1", "3", "1", when("Continue", "i", value="2"), log("x")), ("completed", "1x23x", "4")),
+                                (("1", "6", "1", row("CalculateVariable", variable="i", value=fixed("2"))), ("completed", "14", "7"))):
+            with self.subTest(given[:3]):
+                self.assertEqual(loop(*given), expected)
+        # 増分は、始めるときに 1 回だけ読む
+        status, trace, engine = self.trace(row("For", variable="i", to=var("終"), step=var("増")), LOG_I, row("SetVariable", variable="増", value=fixed("9")),
+                                           row("SetVariable", variable="終", value=fixed("9")), row("EndFor"), 終="2", 増="1")
+        self.assertEqual((status, trace), ("completed", "12"))
+        self.assertEqual(self.trace(row("For", variable="i", step=var("増")), row("EndFor"), 増="0")[0], "invalid_value")
+        self.assertEqual(self.trace(row("For", variable="i", to=var("増")), row("EndFor"), 増="x")[0], "invalid_value")
+
+    def test_loops_across_scripts(self):
+        """Call した先の範囲は別に数え、Jump は今の範囲を終える。"""
+        inner = script("B", row("For", variable="j", to=fixed("2")), log("j"), row("EndFor"), row("Return"), log("!"))
+        loop = [row("For", variable="i", to=fixed("2")), LOG_I, row("Call", script="B"), row("EndFor"), log("終")]
+        self.assertEqual(self.trace(*loop, others=[inner])[:2], ("completed", "1jj2jj終"))
+        leave = script("C", when("While", "i"), row("Return"), row("EndWhile"))
+        self.assertEqual(self.trace(*loop[:2], row("Call", script="C"), *loop[3:], others=[leave])[1], "12終")
+        jump = script("D", log("D"))
+        self.assertEqual(self.trace(*loop[:2], row("Jump", script="D"), *loop[3:], others=[jump])[:2], ("completed", "1D"))
+
+    def test_breakpoints_in_loops(self):
+        engine, _ = runner(script("A", row("For", variable="i", to=fixed("2")), row("EndFor"), when("While", "i", "less", "5"),
+                                  row("CalculateVariable", variable="i"), row("EndWhile")))
+        engine.breaks = {("A", 0, "before"), ("A", 1, "before"), ("A", 2, "before")}
+        self.assertEqual([place[1] for place in self.broken(engine)], [0, 1, 1, 2, 2, 2])
+        self.assertEqual(engine.result.status, "completed")
+
+    def test_variables_are_exchanged_with_the_game(self):
+        rows = row("CalculateVariable", variable="金", operation="subtract", value=fixed("50")), row("SetVariable", variable="作", value=var("金")), row("ShowMessage", text="%作%")
+        data = shared(variables={"金": variable("100"), "名": variable("%金%", True)})
+        engine, _ = runner(script("A", *rows), data=data, inputs={"金": "80"})
+        engine.advance(0)
+        self.assertEqual((engine.prompt["text"], engine.externals, engine.working), ("30", {"金": "30", "名": "%金%"}, {"作": "30"}))
+        self.assertEqual(engine.cancel().variables, {"金": "30", "名": "%金%"})
+        for inputs, code in (({"無い": "1"}, "unknown_variable"), ({"金": 1}, "invalid_value")):
+            engine, events = runner(script("A", *rows), data=data, inputs=inputs)
+            self.assertEqual((engine.result.status, engine.result.error.code), ("error", code))
+        # まだ値を入れていない変数。入れた値の中の % は、もう一度置き換えない
+        self.assertEqual(runner(script("A", rows[2], rows[1]), data=data)[0].advance(0).error.code, "unknown_variable")
+        engine, _ = runner(script("A", row("ShowMessage", text="%名%")), data=data)
+        engine.advance(0)
+        self.assertEqual(engine.prompt["text"], "%金%")
+        self.assertEqual(runner(script("A", row("SetVariable", variable="名")), data=data)[0].advance(0).error.code, "read_only_variable")
+        # エラーになった計算は、変数を作らず、値も変えない
+        engine, _ = runner(script("A", row("CalculateVariable", variable="新", value=var("名"))), data=data)
+        self.assertEqual((engine.advance(0).error.code, engine.working), ("invalid_value", {}))
 
     def test_call_return_and_jump_keep_the_state(self):
         engine, _ = runner(script("A", ADD, row("Call", script="B"), row("ShowMessage", text="戻った"), row("Jump", script="C")),
@@ -222,7 +304,7 @@ class Runtime(unittest.TestCase):
 
     def test_errors_name_the_row_and_the_calls(self):
         cases = ([ADD, ADD], "duplicate_instance", 1), ([ADD, row("RemoveSprite", instance="a"), row("RemoveSprite", instance="a")], "unknown_instance", 2), \
-            ([row("ShowMessage", text="%無%")], "unknown_value", 0), ([row("Future")], "unknown_command", 0), \
+            ([row("ShowMessage", text="%無%")], "unknown_variable", 0), ([row("Future")], "unknown_command", 0), \
             ([row("Wait", duration="a")], "invalid_value", 0)
         for rows, code, index in cases:
             with self.subTest(code):
@@ -235,14 +317,14 @@ class Runtime(unittest.TestCase):
     def test_limits(self):
         data = shared()
         data["settings"]["executionLimits"].update(maxRowsWithoutWait=1000, maxRowsPerFrame=100)
-        endless = script("A", row("Wait", "上", duration=0), goto("上"))
+        endless = script("A", ALWAYS, FOREVER, row("Wait", duration=0), AGAIN)
         engine, _ = runner(endless, data=data)
         for now in range(20):
             if engine.advance(now * .01):
                 break
         self.assertEqual(engine.result.error.code, "execution_limit")
         # 時間が進む繰り返しは、続けられる
-        engine, _ = runner(script("A", row("Wait", "上", duration=.01), goto("上")), data=data)
+        engine, _ = runner(script("A", ALWAYS, FOREVER, row("Wait", duration=.01), AGAIN), data=data)
         for now in range(2000):
             self.assertIsNone(engine.advance(now * .02))
         engine, _ = runner(script("A", row("Call", script="A")), data=data)

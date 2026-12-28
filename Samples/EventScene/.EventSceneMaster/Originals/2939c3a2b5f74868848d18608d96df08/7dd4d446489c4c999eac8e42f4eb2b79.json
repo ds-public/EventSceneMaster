@@ -1,0 +1,203 @@
+{
+	"type": "EventScript",
+	"formatVersion": 5,
+	"scriptId": "森への旅立ち",
+	"rows": [
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "black",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"command": "AddParticle",
+			"parameters": {
+				"asset": "木の葉",
+				"instance": "木の葉",
+				"y": 180,
+				"priority": 10
+			},
+			"memo": "画面の中央に置き、全体に舞わせる"
+		},
+		{
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "木の葉",
+				"behavior": "Drift"
+			},
+			"memo": ""
+		},
+		{
+			"command": "PlayBgm",
+			"parameters": {
+				"asset": "野原"
+			}
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年",
+				"x": -150,
+				"y": 170
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Walk",
+				"loop": true
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年",
+				"position": {
+					"to": [
+						-60,
+						170
+					]
+				},
+				"duration": 1.5
+			},
+			"memo": "歩いて画面の中へ"
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Idle",
+				"loop": true
+			}
+		},
+		{
+			"command": "SetVariable",
+			"parameters": {
+				"variable": "答え",
+				"value": {
+					"value": "0"
+				}
+			},
+			"memo": "1 は「はい」、2 は「まだ行かない」"
+		},
+		{
+			"command": "While",
+			"parameters": {
+				"variable": "答え",
+				"comparison": "notEqual",
+				"value": {
+					"value": "1"
+				}
+			},
+			"memo": "「はい」を選ぶまで聞き直す"
+		},
+		{
+			"command": "ShowChoices",
+			"parameters": {
+				"text": "森へ行く？",
+				"choices": [
+					{
+						"text": "はい"
+					},
+					{
+						"text": "まだ行かない"
+					}
+				],
+				"result": "答え"
+			}
+		},
+		{
+			"command": "Break",
+			"parameters": {
+				"variable": "答え",
+				"comparison": "equal",
+				"value": {
+					"value": "1"
+				}
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "もう少し、ここにいよう。"
+			}
+		},
+		{
+			"command": "EndWhile",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "行こう！"
+			}
+		},
+		{
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "木の葉",
+				"behavior": "Gust",
+				"awaited": false
+			},
+			"memo": "突風に変える。舞っている葉は残る"
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "拾う"
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Jump"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": "ジャンプが終わるまで"
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "Jump",
+			"parameters": {
+				"script": "森の入口"
+			}
+		}
+	]
+}

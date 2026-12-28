@@ -11,17 +11,38 @@ from event_scene_master.script import new_shared
 from event_scene_master.storage import ProjectStore
 
 
-def row(command, label="", **parameters):
+def row(command, **parameters):
     """from は予約語なので、from_ で渡す。"""
-    return {"label": label, "command": command, "parameters": {name.rstrip("_"): item for name, item in parameters.items()}}
+    return {"command": command, "parameters": {name.rstrip("_"): item for name, item in parameters.items()}}
 
 
-def goto(label):
-    return {"command": "Goto", "parameters": {"label": label}}
+def fixed(text):
+    """固定値。"""
+    return {"value": text}
+
+
+def var(name):
+    """変数の今の値。"""
+    return {"variable": name}
+
+
+def variable(value="", read_only=False, memo=""):
+    """外部変数の定義。"""
+    return {"value": value, "readOnly": read_only, "memo": memo}
+
+
+def when(command, name, comparison="equal", value="1"):
+    """条件を持つ行。"""
+    return row(command, variable=name, comparison=comparison, value=fixed(value))
+
+
+# 終わらない繰り返し
+FOREVER, AGAIN = when("While", "常", value=""), row("EndWhile")
+ALWAYS = row("SetVariable", variable="常")
 
 
 def script(script_id, *rows):
-    return {"type": "EventScript", "formatVersion": 4, "scriptId": script_id, "rows": list(rows)}
+    return {"type": "EventScript", "formatVersion": 5, "scriptId": script_id, "rows": list(rows)}
 
 
 def shared(**changes):

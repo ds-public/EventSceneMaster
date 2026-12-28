@@ -19,7 +19,7 @@ from event_scene_master.editor import EditorWindow
 from event_scene_master.preview import PreviewWindow, paint_screen
 from event_scene_master.preview_audio import QtAudio, _loop_range, _panned
 from event_scene_master.script import MOTIONS, SHAPES
-from runtime_support import project, row, script, sprite, wav
+from runtime_support import project, row, script, sprite, variable, wav
 
 
 class _Audio:
@@ -191,15 +191,20 @@ class Preview(unittest.TestCase):
     def test_values_choices_and_audio(self):
         window = self.window(384, 216, script("A", row("PlayBgm", asset="曲", volume=.5, fadeIn=1), row("PlaySe", asset="音"),
                                               row("ShowMessage", text="%名前1%さん", speaker="人"),
-                                              row("ShowChoices", choices=[{"text": "はい", "label": "終"}, {"text": "いいえ", "label": "終"}]),
-                                              row("ShowMessage", "終", text="終")))
+                                              row("ShowChoices", choices=[{"text": "はい"}, {"text": "いいえ"}], result="答"),
+                                              row("ShowMessage", text="%答%")))
         window.play(automatic=False)
         self.assertIn("名前1", window.result_text.text())
-        sent = []
-        window.values_changed.connect(sent.append)
-        window.values.add()
-        window.values.table.item(0, 1).setText("アキラ")
-        self.assertEqual(sent[-1], {"名前1": "アキラ"})
+        window._snapshot["shared"]["variables"]["名前1"] = variable("既定")
+        window._fixed_snapshot = window._snapshot
+        window.play(automatic=False)
+        panel = window.variables
+
+        def cells(table):
+            return [[table.item(line, column).text() for column in range(3)] for line in range(table.rowCount())]
+        self.assertEqual(cells(panel.externals), [["名前1", "既定", "既定"]])
+        panel.externals.item(0, 1).setText("アキラ")
+        self.assertEqual((window.canvas.message, window._snapshot["shared"]["variables"]["名前1"]["value"]), ("既定さん", "既定"), "次の再生から使う")
         window.audio.started.clear()
         window.play(automatic=False)
         self.assertEqual((window.canvas.message, window.canvas.speaker), ("アキラさん", "人"))
@@ -211,8 +216,22 @@ class Preview(unittest.TestCase):
         self.assertEqual(len(window.canvas.choices), 2)
         self.assertIsNone(window.canvas.message)
         QTest.keyClick(window.canvas, Qt.Key.Key_2)
-        self.assertEqual(window.canvas.message, "終")
+        self.assertEqual(window.canvas.message, "2")
+        self.assertEqual((cells(panel.externals), cells(panel.workings)), ([["名前1", "アキラ", "アキラ"]], [["答", "2", "4 行目（A）"]]))
+        now = panel.workings.item(0, 1)
+        self.assertFalse(now.flags() & Qt.ItemFlag.ItemIsEditable)
+        self.assertEqual(now.background().style(), Qt.BrushStyle.SolidPattern, "変わった値の色を変える")
+        panel._changed["答"] -= 2
+        panel._fade()
+        self.assertEqual(now.background().style(), Qt.BrushStyle.NoBrush)
+        window.pause()
+        self.assertTrue(now.flags() & Qt.ItemFlag.ItemIsEditable)
+        now.setText("9")
+        self.assertEqual(window.engine.working, {"答": "9"})
+        window.pause(False)
+        self.assertFalse(now.flags() & Qt.ItemFlag.ItemIsEditable)
         window.stop()
+        self.assertEqual(cells(panel.workings)[0][1], "9", "終わった後も、最後の値を残す")
         self.assertFalse(window.audio.live or window.canvas.sprites)
 
     def test_zoom_is_limited_by_the_area(self):

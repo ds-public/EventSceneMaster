@@ -12,7 +12,7 @@ from .assets import AssetError, relative_root
 from .commands import describe
 from .deploy import deploy, read_deployment
 from .project_file import project_root
-from .script import EFFECT_DEFAULTS, KINDS, MOTIONS, SHAPES, ContractError, read_json
+from .script import EFFECT_DEFAULTS, KINDS, MOTIONS, SHAPES, ContractError, read_json, variable_uses
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
 
@@ -83,9 +83,11 @@ def _parse(argv):
     effect.add_argument("--gradient", type=int, default=EFFECT_DEFAULTS["gradient"],
                         help="境目を少しずつ透明にする幅（仮想画面のピクセル）。uniform では使わない")
     add("effect-remove", "画面演出の削除", "effect_id")
-    value = add("value-set", "プレビューで使う外部の値", "name")
-    value.add_argument("value")
-    add("value-remove", "プレビューで使う外部の値の削除", "name")
+    variable = add("variable-set", "外部変数の定義の追加と更新", "name")
+    variable.add_argument("value", help="既定値。マイナスで始まる値は、-- の後に書く")
+    variable.add_argument("--read-only", choices=("on", "off"), help="イベントから書き換えられないようにするか")
+    variable.add_argument("--memo", help="覚え書き")
+    add("variable-remove", "外部変数の定義の削除", "name")
     export = add("deploy", "ゲーム用のファイルを出力する")
     export.add_argument("--output", type=Path, required=True, help="出力先のフォルダ。中に EventScenes を作る")
     check = add("deploy-validate", "出力を読み直して確かめる")
@@ -117,7 +119,9 @@ def _run(args):
         case "status":
             return store.status()
         case "inspect":
-            return store.inspect(token)
+            found = store.inspect(token)
+            uses = variable_uses(entry["script"] for entry in found["scripts"])
+            return {**found, "workingVariables": [name for name in uses if name not in found["shared"]["variables"]]}
         case "validate":
             return store.validate(token)
         case "commit":
@@ -151,10 +155,11 @@ def _run(args):
                 key: getattr(args, key) for key in ("name", "memo", "color", "motion", "shape", "gradient", "duration")})
         case "effect-remove":
             return store.remove_effect(token, args.effect_id)
-        case "value-set":
-            return store.set_value(token, args.name, args.value)
-        case "value-remove":
-            return store.set_value(token, args.name, None)
+        case "variable-set":
+            changes = {"memo": args.memo, "readOnly": None if args.read_only is None else args.read_only == "on"}
+            return store.set_variable(token, args.name, args.value, **{key: item for key, item in changes.items() if item is not None})
+        case "variable-remove":
+            return store.remove_variable(token, args.name)
         case "deploy":
             return deploy(store, args.output, token=token)
         case "deploy-validate":

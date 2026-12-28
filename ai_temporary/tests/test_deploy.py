@@ -30,24 +30,26 @@ class Deploy(unittest.TestCase):
         return [item["scriptId"] for item in read_deployment(self.output)["scripts"]]
 
     def test_contents(self):
-        self.put("最初: A", {**row("AddSprite", "先頭", asset="actor", instance="a"), "memo": "メモ", "breaks": ["before"]},
+        self.put("最初: A", {**row("AddSprite", asset="actor", instance="a"), "memo": "メモ", "breaks": ["before"]},
                  row("Tween", instance="a", position={"to": [1, 2]}), row("Call", script="B"))
         self.put("B", row("Return"))
         self.put("途中", row("ShowMessage"))
         self.store.set_deploy(self.token, "途中", False)
         self.store.set_event(self.token, "最初: A", True)
+        self.store.set_variable(self.token, "名", "アキラ", readOnly=True, memo="覚え書き")
         result = deploy(self.store, self.output, token=self.token)
         self.assertEqual(result["warnings"], [])
         root = self.output / "EventScenes"
         self.assertEqual(sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()),
                          ["EventSceneAssets.json", "EventSceneEffects.json", "EventSceneScripts/000_最初_ A/最初_ A.json",
-                          "EventSceneScripts/001_B/B.json", "EventSceneSettings.json"])
+                          "EventSceneScripts/001_B/B.json", "EventSceneSettings.json", "EventSceneVariables.json"])
+        self.assertEqual(json.loads((root / "EventSceneVariables.json").read_bytes())["variables"], {"名": {"value": "アキラ", "readOnly": True}})
         rows = json.loads((root / "EventSceneScripts/000_最初_ A/最初_ A.json").read_bytes())["rows"]
         self.assertFalse(any("breaks" in item for item in rows))
         # 省略した値には既定値を補い、メモと、動かさない項目は書かない
         self.assertEqual(rows[1], {"command": "Tween", "parameters": {
             "instance": "a", "position": {"to": [1, 2]}, "duration": .5, "ease": "Linear", "awaited": True}})
-        self.assertEqual((rows[0]["label"], rows[0]["parameters"]["scale"], "memo" in rows[0]), ("先頭", 1, False))
+        self.assertEqual((rows[0]["parameters"]["scale"], "memo" in rows[0]), (1, False))
         settings = json.loads((root / "EventSceneSettings.json").read_bytes())
         self.assertEqual((settings["events"], settings["resolution"]), (["最初: A"], {"width": 384, "height": 216}))
         self.assertEqual(json.loads((root / "EventSceneAssets.json").read_bytes())["assets"]["曲"], {"kind": "bgm", "path": "曲.wav"})

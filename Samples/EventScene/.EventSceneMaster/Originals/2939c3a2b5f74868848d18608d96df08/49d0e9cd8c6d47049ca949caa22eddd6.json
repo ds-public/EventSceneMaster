@@ -1,0 +1,21 @@
+{
+	"type": "EventScript",
+	"formatVersion": 5,
+	"scriptId": "確認: 外部の値",
+	"rows": [
+		{
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "案内",
+				"text": "%主人公%、レベル%レベル%、所持率 100%%"
+			}
+		}
+	]
+}

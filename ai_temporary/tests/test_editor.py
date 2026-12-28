@@ -15,18 +15,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox, QSpinBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QMessageBox, QPushButton, QSpinBox
 
 from event_scene_master.__main__ import _parse, _run
 from event_scene_master.backup import read_backup
 from event_scene_master.editor import EditorWindow, _chosen_interval
-from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings
+from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, VariableEditor
 from event_scene_master.preview import show_in_work_area
-from event_scene_master.script_table import LABEL, MEMO, PARTS, CommandPicker
+from event_scene_master.script_table import MEMO, PARTS, STOP, CommandPicker
 from event_scene_master.storage import ProjectStore
 from event_scene_master.system_folder import VARIABLE
 from event_scene_master.theme import colors
-from runtime_support import project, row, script, wav
+from runtime_support import fixed, project, row, script, var, variable, wav, when
 
 
 class Editor(unittest.TestCase):
@@ -42,7 +42,7 @@ class Editor(unittest.TestCase):
         place = patch.dict(os.environ, {VARIABLE: str(self.root / ".system")})
         place.start()
         self.addCleanup(place.stop)
-        self.store = project(self.root, script("opening", row("ShowMessage", "台詞", text="初期版")), script("other", row("WaitAll")))
+        self.store = project(self.root, script("opening", row("ShowMessage", text="初期版")), script("other", row("WaitAll")))
         self.editor = EditorWindow(self.store, poll_interval=25)
         self.editor.show()
         self.addCleanup(self.close_editor)
@@ -274,24 +274,112 @@ class Editor(unittest.TestCase):
         self.assertIs(self.rows[3]["parameters"]["value"], True)
         self.assertEqual(self.editor._problems, [])
 
-    def test_labels_and_problems(self):
-        self.add("Goto", label="台詞")
+    def test_problems(self):
+        self.add("If", variable="答", value=fixed("1"))
         model = self.editor.table.script
-        self.assertTrue(model.setData(model.index(0, LABEL), "質問"))
-        self.wait_until(lambda: self.editor.problem_line.text() == "問題なし")
-        self.assertEqual(self.rows[1]["parameters"], {"label": "質問"})
+        self.assertEqual([item["command"] for item in self.rows], ["ShowMessage", "If", "EndIf"], "終わりの行も加える")
+        self.assertEqual(model.depths, [0, 0, 0])
+        self.assertIn("答", self.editor.status_line.text() + self.editor._form.problem.text())
         model.setData(model.index(1, MEMO), "覚え書き")
         self.assertEqual(self.rows[1]["memo"], "覚え書き")
-        self.editor.table.choose([0])
-        self.editor.remove_rows()
-        self.assertEqual(self.editor.problem_line.text(), "問題 1 件")
-        self.assertIn("質問", self.editor.status_line.text())
-        self.assertIn("質問", self.editor._form.problem.text())
         self.assertTrue(self.editor.save(), "作りかけでも保存できる")
         self.editor.open_script("other")
         self.wait_until(lambda: self.editor.active_id == "other" and self.editor.table.script.rows == self.rows)
         self.editor.next_problem()
-        self.assertEqual((self.editor.active_id, self.editor.table.chosen()), ("opening", [0]))
+        self.assertEqual((self.editor.active_id, self.editor.table.chosen()), ("opening", [1]))
+
+    def test_blocks(self):
+        """範囲の中への追加、範囲を選ぶ、別の範囲の命令への変更。"""
+        editor, commands = self.editor, lambda: [item["command"] for item in self.rows]
+        editor.document.set_rows("opening", [row("SetVariable", variable="x"), when("If", "x"), row("WaitAll"), row("EndIf"), row("Wait")])
+        editor.refresh([2])
+        self.assertEqual(editor.table.script.depths, [0, 0, 1, 0, 0])
+        editor.select_block()
+        self.assertEqual(editor.table.chosen(), [1, 2, 3])
+        places = []
+        with patch.object(editor, "_pick_command", side_effect=lambda title, inside=False: places.append(inside)):
+            for index in range(5):
+                editor.table.choose([index])
+                editor.add_row()
+            editor.table.choose([1])
+            editor.replace_command()
+        self.assertEqual(places, [False, True, True, False, False, False])
+        with patch.object(editor, "_pick_command", return_value="While"):
+            editor.table.choose([1])
+            editor.replace_command()
+        self.assertEqual(commands(), ["SetVariable", "While", "WaitAll", "EndWhile", "Wait"])
+        self.assertEqual(self.rows[1]["parameters"]["variable"], "x")
+        self.assertEqual(editor._problems, [])
+        picker = CommandPicker(editor.names, editor, inside=True)
+        self.assertEqual([name for name, button in picker.buttons.items() if not button.isEnabled()], ["If", "For", "While"])
+
+    def test_old_labels_can_be_dropped(self):
+        editor = self.editor
+        ask = {**row("ShowChoices", choices=[{"text": "はい", "label": "先"}]), "label": "問"}
+        editor.document.set_rows("opening", [ask, row("Goto", label="先")])
+        editor.refresh([0])
+        self.assertIn("「問」", editor._form.problem.text())
+        next(button for button in editor._form.findChildren(QPushButton) if "「問」" in button.text()).click()
+        self.wait_until(lambda: "label" not in self.rows[0])
+        editor.refresh([0])
+        next(box for box in editor._form.controls["choices"].findChildren(QLineEdit)).textEdited.emit("うん")
+        self.assertEqual(self.rows[0]["parameters"], {"choices": [{"text": "うん", "label": "先"}]}, "変数を決めるまで残す")
+        editor._form.controls["result"].setEditText("答え")
+        self.assertEqual(self.rows[0]["parameters"], {"choices": [{"text": "うん"}], "result": "答え"})
+
+    def test_variables(self):
+        """外部変数の定義の画面。"""
+        editor = self.editor
+        editor.document.set_rows("opening", [row("ShowMessage", text="%名%"), row("SetVariable", variable="作"), row("SetVariable", variable="名", value=var("名"))])
+        window = VariableEditor(editor, editor.document)
+        window.add()
+        self.assertEqual(editor.document.shared["variables"], {"変数1": variable()})
+        with patch("event_scene_master.editor_dialogs.confirm", return_value=True) as asked:
+            window.table.item(0, window.NAME).setText("名")
+        self.assertIn("opening", asked.call_args.args[2])
+        self.app.processEvents()
+        window.table.item(0, window.VALUE).setText("アキラ")
+        self.app.processEvents()
+        self.assertEqual(window.table.item(0, window.USES).text(), "3 か所")
+        window.table.setCurrentCell(0, 0)
+        window.remove()
+        self.assertTrue(window.notice.text())
+        window.table.item(0, window.NAME).setText("名前")
+        self.app.processEvents()
+        self.assertEqual((self.rows[0]["parameters"]["text"], self.rows[2]["parameters"]), ("%名前%", {"variable": "名前", "value": var("名前")}))
+        window.table.item(0, window.READ_ONLY).setCheckState(Qt.CheckState.Checked)
+        self.app.processEvents()
+        self.assertEqual(editor.document.shared["variables"], {"名前": variable("アキラ", True)})
+        self.assertEqual([window.working.item(0, column).text() for column in range(3)], ["作", "1 か所", "0 か所"])
+        window.table.item(0, window.NAME).setText("a%")
+        self.app.processEvents()
+        self.assertEqual((window.table.item(0, window.NAME).text(), bool(window.notice.text())), ("名前", True))
+        editor.refresh([2])
+        self.assertEqual([item.code for item in editor._problems], ["read_only_variable"])
+        window.close()
+
+    def test_condition_fields(self):
+        editor = self.editor
+        editor.document.set_variable("名", variable())
+        editor.document.set_rows("opening", [row("For", variable="i"), row("Break"), row("EndFor")])
+        editor.refresh([1])
+
+        def control(name):
+            return editor._form.controls[name]
+
+        def pick(box, place):
+            box.setCurrentIndex(place)
+            box.activated.emit(place)
+        self.assertFalse(control("comparison").isEnabled() or control("value").isEnabled())
+        self.assertEqual([control("variable").itemData(index) for index in range(control("variable").count())], ["", "名", "i"])
+        pick(control("variable"), 1)
+        self.assertTrue(control("comparison").isEnabled() and control("value").isEnabled())
+        pick(control("value").kind, 1)
+        self.wait_until(lambda: self.rows[1]["parameters"].get("value") == {"variable": ""} and control("value").kind.currentData())
+        pick(control("value").field, control("value").field.findData("i"))
+        self.assertEqual(self.rows[1]["parameters"], {"variable": "名", "value": var("i")})
+        shown = editor.table.script.data(editor.table.script.index(1, 2), PARTS)
+        self.assertEqual([(name, text) for name, _, text in shown], [("variable", "名"), ("comparison", "="), ("value", "i")])
 
     def test_copy_move_undo_redo(self):
         editor, start = self.editor, self.editor.document.state
@@ -421,7 +509,7 @@ class Editor(unittest.TestCase):
         self.assertEqual((self.rows[2]["breaks"], editor.table.chosen()), (["after"], [0]))
         self.assertEqual(list(items(2)), ["直前にブレークポイントを追加", "直後のブレークポイントを削除"])
         model = editor.table.script
-        self.assertIn("直後", model.data(model.index(2, LABEL), Qt.ItemDataRole.ToolTipRole))
+        self.assertIn("直後", model.data(model.index(2, STOP), Qt.ItemDataRole.ToolTipRole))
         editor.copy_rows([2])
         editor.paste_rows(0)
         self.assertNotIn("breaks", self.rows[0], "写しには付けない")
@@ -540,9 +628,7 @@ class Editor(unittest.TestCase):
         self.assertTrue(preview.isWindow() and preview.parent() is self.editor)
         self.assertIn("名", preview.result_text.text())
         self.wait_until(lambda: self.editor.table.chosen() == [0])
-        preview._snapshot["shared"]["previewValues"].clear()
-        self.editor._values_changed({"名": "値"})
-        self.assertTrue(self.editor.dirty)
+        self.editor.document.set_variable("名", variable("値"))
         self.editor.preview()
         self.editor._preview.play("opening", automatic=False)
         self.assertEqual(self.editor._preview.canvas.message, "値の未保存")

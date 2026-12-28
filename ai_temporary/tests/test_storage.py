@@ -228,20 +228,26 @@ except ProjectError as error:
         self.cli("effect-set", "dark", "--name", "暗転", "--color", "#80000000", "--motion", "center", "--shape", "ellipse",
                  "--gradient", "24", "--duration", "1.5", token=token)
         self.cli("effect-set", "x", "--name", "x", "--color", "black", "--motion", "left", "--duration", "1", token=token, error="invalid_effect")
-        self.cli("value-set", "名前", "アキラ", token=token)
+        self.cli("variable-set", "名前", "アキラ", "--read-only", "on", token=token)
+        self.cli("variable-set", "名前", "ユウ", "--memo", "主人公", token=token)
+        self.cli("variable-set", "a%", "", token=token, error="invalid_variable")
         source = json.dumps(script("A", row("AddSprite", asset="役者", instance="a"), row("PlayAnimation", instance="a", animation="無い"),
-                                   row("ScreenEffect", effect="dark"))).encode()
+                                   row("ScreenEffect", effect="dark"), row("ShowMessage", text="%名前%"),
+                                   row("SetVariable", variable="回数"))).encode()
         problems = self.cli("script-put", "-", token=token, source=source)["problems"]
         self.assertEqual([item["code"] for item in problems], ["unknown_animation"])
         self.cli("event-set", "A", "on", token=token)
         self.cli("asset-remove", "役者", token=token, error="asset_in_use")
         self.cli("effect-remove", "dark", token=token, error="effect_in_use")
+        self.cli("variable-remove", "名前", token=token, error="variable_in_use")
+        self.assertEqual(self.cli("inspect", token=token)["workingVariables"], ["回数"])
         self.assertNotIn("events", (self.root / "ゲーム #1.esm.json").read_text(encoding="utf-8"))
         self.cli("commit", token=token)
         self.cli("session-end", token=token)
         shared = self.cli("inspect")["shared"]
         self.assertEqual((shared["effects"]["dark"]["shape"], shared["effects"]["dark"]["gradient"]), ("ellipse", 24))
-        self.assertEqual((list(shared["assets"]), shared["events"], shared["previewValues"]), (["役者"], ["A"], {"名前": "アキラ"}))
+        self.assertEqual((list(shared["assets"]), shared["events"], shared["variables"]),
+                         (["役者"], ["A"], {"名前": {"value": "ユウ", "readOnly": True, "memo": "主人公"}}))
         self.assertEqual(json.loads((self.root / "ゲーム #1.esm.json").read_bytes())["events"], ["A"])
         token = self.start()
         self.cli("script-remove", "A", token=token)
@@ -265,7 +271,7 @@ except ProjectError as error:
     def test_commands_need_no_project(self):
         result = subprocess.run([sys.executable, "-m", "event_scene_master", "commands"], capture_output=True, timeout=15)
         found = json.loads(result.stdout)["result"]["commands"]
-        self.assertEqual(len(found), 23)
+        self.assertEqual(len(found), 34)
         self.assertIn("minimum", found[0]["parameters"][0])
 
     def test_former_projects_are_refused_without_changes(self):

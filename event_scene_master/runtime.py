@@ -4,16 +4,14 @@
 """
 
 from copy import deepcopy
-from dataclasses import dataclass, field
-import re
+from dataclasses import dataclass, field, replace
 
 from .commands import COMMANDS, values
 from .easing import ease
 from .motion import FPS, span
-from .script import Checker, effect_values
+from .script import Blocks, Checker, effect_values
 from .state_machine import Machine, Motion, StateData, StateError
-
-_TEXT = re.compile(r"%%|%([^%\r\n]+)%")
+from .variables import ValueProblem, calculate, compare, fill
 
 
 class PlaybackError(ValueError):
@@ -38,10 +36,11 @@ class RuntimeIssue:
 
 @dataclass(frozen=True)
 class RuntimeResult:
-    """status は completed、cancelled、error。"""
+    """status は completed、cancelled、error。variables は、終わったときの外部変数の値。"""
 
     status: str
     error: RuntimeIssue | None = None
+    variables: dict = field(default_factory=dict, compare=False)
 
 
 @dataclass
@@ -70,8 +69,63 @@ class _Commands:
     def WaitAll(self):
         self.block(lambda: any(item.awaited for item in self.operations.values()))
 
-    def Goto(self, label):
-        self.goto(label)
+    def If(self, **condition):
+        if not self.holds(**condition):
+            # 次の分かれ目か、範囲の終わりへ移る
+            block, here = self.block_, self.current[1]
+            self.index = next((place for place in block.branches if place > here), block.end)
+            self._seeking = True
+
+    ElseIf = If
+
+    def Else(self):
+        pass
+
+    def EndIf(self):
+        pass
+
+    def For(self, variable, step, **ends):
+        first, last, step = (self.read(item) for item in (ends["from"], ends["to"], step))
+        # 数値でない値は、ここで見つける
+        first, last, step = (calculate("add", item, "0") for item in (first, last, step))
+        if step == "0":
+            raise PlaybackError("invalid_value", "増分が 0 のため、繰り返しが終わりません")
+        self.loop = variable, last, step
+        self.assign(variable, first)
+        self._repeat(self.block_.start + 1, self.block_.end + 1)
+
+    def _repeat(self, again, over):
+        """変数が範囲の中なら again の行、外なら over の行へ移る。"""
+        variable, last, step = self.loop
+        inside = compare("greaterOrEqual" if step.startswith("-") else "lessOrEqual", self.read({"variable": variable}), last)
+        self.index = again if inside else over
+
+    def EndFor(self):
+        variable, _, step = self.loop
+        self.assign(variable, calculate("add", self.read({"variable": variable}), step))
+        self._repeat(self.block_.start + 1, self.block_.end + 1)
+
+    def While(self, **condition):
+        if not self.holds(**condition):
+            self.index = self.block_.end + 1
+
+    def EndWhile(self):
+        self.index = self.block_.start
+
+    def Break(self, variable, **condition):
+        if not variable or self.holds(variable, **condition):
+            self.index = self.block_.end + 1
+
+    def Continue(self, variable, **condition):
+        if not variable or self.holds(variable, **condition):
+            self.index = self.block_.end
+
+    def SetVariable(self, variable, value):
+        self.assign(variable, self.read(value))
+
+    def CalculateVariable(self, variable, operation, value, truncate):
+        now = self.read({"variable": variable}) if variable in self.externals or variable in self.working else "0"
+        self.assign(variable, calculate(operation, now, self.read(value), truncate))
 
     def Jump(self, script):
         self.enter(script)
@@ -80,7 +134,7 @@ class _Commands:
         if len(self.stack) >= self.limits["maxCallDepth"]:
             raise PlaybackError("call_depth", "Call の深さが上限を超えました")
         self.find(script)
-        self.stack.append((self.script, self.index))
+        self.stack.append((self.script, self.index, self.loop))
         self.enter(script)
 
     def Return(self):
@@ -194,9 +248,10 @@ class _Commands:
         self.emit("prompt", prompt=self.prompt)
         self.block(lambda: self.prompt is not None)
 
-    def ShowChoices(self, text, choices):
+    def ShowChoices(self, text, choices, result):
+        self._answer = result
         self.prompt = {"speaker": "", "text": self.fill(text),
-                       "choices": [{**item, "text": self.fill(item["text"])} for item in choices]}
+                       "choices": [{"text": self.fill(item["text"])} for item in choices]}
         self.emit("prompt", prompt=self.prompt)
         self.block(lambda: self.prompt is not None)
 
@@ -207,7 +262,8 @@ class EventRuntime(_Commands):
     duration(素材の ID, アニメーション名) は、アニメーションの秒数を返す。
     states(素材の ID) は、アニメーションの切り替え方（StateData）を返す。
     loops(素材の ID, 挙動の ID) は、パーティクルの挙動が繰り返すかを返す。
-    inputs は、ゲームから渡す名前と値。台詞の %名前% に使う。
+    inputs は、ゲームから渡す外部変数の名前と値。渡さなかったものは、定義の既定値とする。
+    externals と working は、外部変数と作業変数の今の値で、いつでも読める。
     breaks は、止まる場所の集合 {(スクリプトの ID, 行, before か after)}。止まると broken に場所が入り、resume まで進まない。
     """
 
@@ -216,7 +272,15 @@ class EventRuntime(_Commands):
         self.scripts = {script["scriptId"]: script for script in deepcopy(list(scripts))}
         self.shared = deepcopy(shared)
         self.limits = self.shared["settings"]["executionLimits"]
-        self.inputs = dict(inputs or {})
+        self._inputs = dict(inputs or {})
+        self.externals = {name: item["value"] for name, item in self.shared["variables"].items()}
+        self.working = {}
+        # 変数を最後に変えた場所 {名前: (スクリプトの ID, 行)}
+        self.places = {}
+        self._blocks = {name: Blocks(script["rows"]) for name, script in self.scripts.items()}
+        # 実行中の For の (変数, 終了, 増分) と、合わない条件の続きを探しているか
+        self.loop, self._seeking = None, False
+        self._answer = ""
         self.duration = duration
         self.states = states
         self.loops = loops
@@ -254,6 +318,12 @@ class EventRuntime(_Commands):
     def start(self, script_id, width, height):
         self._size = width, height
         try:
+            for name, item in self._inputs.items():
+                if name not in self.externals:
+                    raise PlaybackError("unknown_variable", f"外部変数「{name}」は、定義されていません")
+                if not isinstance(item, str):
+                    raise PlaybackError("invalid_value", f"外部変数「{name}」の値は、文字列で渡してください")
+            self.externals.update(self._inputs)
             self.enter(script_id)
         except (PlaybackError, StateError) as error:
             self._fail(error)
@@ -265,8 +335,6 @@ class EventRuntime(_Commands):
             return self.result
         if now < self.now:
             raise ValueError("時刻は戻せません。")
-        if self._blocked is not None and now > self.now:
-            self._steps = 0
         self.now = now
         if self._blocked is None:
             self._reached = now
@@ -296,9 +364,11 @@ class EventRuntime(_Commands):
                     for item in self.operations.values():
                         self.follow(item)
                     if self._blocked():
+                        self._steps = 0
                         break
                     self._blocked = None
                     self._reached = self.now if self._passed_at is None else self._passed_at
+                self._leave_branch()
                 if self._break():
                     break
                 self._step()
@@ -321,13 +391,17 @@ class EventRuntime(_Commands):
         if not choices or not 0 <= index < len(choices):
             return False
         self._answered()
-        self.goto(choices[index]["label"])
+        self.assign(self._answer, str(index + 1))
         return True
+
+    def change(self, name, value):
+        """今の値を、外から変える。プレビューで、一時停止中に試すために使う。"""
+        (self.externals if name in self.externals else self.working)[name] = value
 
     @property
     def calls(self):
         """Call の呼び出し元。外側から順に並べる。"""
-        return tuple(script["scriptId"] for script, _ in self.stack)
+        return tuple(script["scriptId"] for script, *_ in self.stack)
 
     @property
     def bgm(self):
@@ -356,14 +430,29 @@ class EventRuntime(_Commands):
         return self.scripts[script_id]
 
     def enter(self, script_id):
-        self.script, self.index = self.find(script_id), 0
+        self.script, self.index, self.loop = self.find(script_id), 0, None
 
-    def goto(self, label):
-        for index, row in enumerate(self.script["rows"]):
-            if row.get("label") == label:
-                self.index = index
-                return
-        raise PlaybackError("unknown_label", f"ラベル「{label}」がありません")
+    @property
+    def block_(self):
+        """今の行の範囲。"""
+        return self._blocks[self.script["scriptId"]].around(self.current[1])
+
+    def read(self, item):
+        """固定値か、変数の今の値。"""
+        if "variable" not in item:
+            return item["value"]
+        name = item["variable"]
+        for values in (self.externals, self.working):
+            if name in values:
+                return values[name]
+        raise PlaybackError("unknown_variable", f"変数「{name}」には、まだ値を入れていません")
+
+    def assign(self, name, value):
+        self.change(name, value)
+        self.places[name] = self.current[:2]
+
+    def holds(self, variable, comparison, value):
+        return compare(comparison, self.read({"variable": variable}), self.read(value))
 
     def sprite(self, name):
         if name not in self.sprites:
@@ -415,14 +504,8 @@ class EventRuntime(_Commands):
         return False
 
     def fill(self, text):
-        """台詞の %名前% を、外部の値に置き換える。"""
-        def replace(match):
-            if match[0] == "%%":
-                return "%"
-            if match[1] not in self.inputs:
-                raise PlaybackError("unknown_value", f"外部の値「{match[1]}」がありません")
-            return str(self.inputs[match[1]])
-        return _TEXT.sub(replace, text)
+        """文の %名前% を、変数の値に置き換える。"""
+        return fill(text, lambda name: self.read({"variable": name}))
 
     def placed(self, pose):
         """位置を、画面の左下からのピクセルに直す。"""
@@ -491,6 +574,14 @@ class EventRuntime(_Commands):
         if finished:
             self.stop(item)
 
+    def _leave_branch(self):
+        """条件に合った部分を終え、次の分かれ目に達したら、範囲の終わりへ移る。"""
+        rows = self.script["rows"]
+        if not self._seeking and self.index < len(rows) and getattr(COMMANDS.get(rows[self.index]["command"]), "block", "") == "middle":
+            block = self._blocks[self.script["scriptId"]].around(self.index)
+            if block is not None and self.index in block.branches and block.end is not None:
+                self.index = block.end
+
     def _break(self):
         """次の行を始める前に、止まる場所かを調べる。前の行の直後と次の行の直前が重なれば、1 回だけ止まる。"""
         ended, self._ended = self._ended, None
@@ -511,7 +602,7 @@ class EventRuntime(_Commands):
         rows = self.script["rows"]
         if self.index >= len(rows):
             if self.stack:
-                self.script, self.index = self.stack.pop()
+                self.script, self.index, self.loop = self.stack.pop()
                 # Call は、呼んだ先から戻ったときに終わる
                 self._ended = self.script["scriptId"], self.index - 1
             else:
@@ -519,8 +610,8 @@ class EventRuntime(_Commands):
             return
         row = rows[self.index]
         self.current = self.script["scriptId"], self.index, row["command"]
-        labels = {item["label"]: 1 for item in rows if item.get("label")}
-        for code, _, message in self._checker.row(row, labels):
+        problems = self._blocks[self.script["scriptId"]].problems.get(self.index, ())
+        for code, _, message in (*problems, *self._checker.row(row)):
             raise PlaybackError(code, message)
         given = values(row)
         for parameter in COMMANDS[row["command"]].parameters:
@@ -530,8 +621,12 @@ class EventRuntime(_Commands):
                 if self.shared["assets"][self.sprite(name)["asset"]]["kind"] not in parameter.kinds:
                     raise PlaybackError("instance_kind_mismatch", f"インスタンス「{name}」の素材には、この命令を使えません")
         self.index += 1
+        self._seeking = False
         depth = len(self.stack)
-        getattr(self, row["command"])(**given)
+        try:
+            getattr(self, row["command"])(**given)
+        except ValueProblem as error:
+            raise PlaybackError("invalid_value", str(error)) from error
         if len(self.stack) == depth:
             self._ended = self.current[:2]
 
@@ -546,7 +641,7 @@ class EventRuntime(_Commands):
 
     def _finish(self, result):
         """音声、処理、表示をすべて片付ける。"""
-        self.result = result
+        self.result = replace(result, variables=dict(self.externals))
         self.stop_where(lambda item: True)
         for name in list(self.sprites):
             del self.sprites[name]

@@ -19,7 +19,7 @@ from .commands import COMMANDS
 from .deploy import deploy
 from .document import Document, State
 from .editor_dialogs import (
-    AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, confirm,
+    AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, VariableEditor, confirm,
 )
 from .editor_fields import RowForm
 from .preferences import preferences
@@ -28,8 +28,8 @@ from .preview_audio import QtAudio
 from .project_file import read_project
 from .qt_dialogs import FileDialog
 from .script import (
-    BREAKS, DEFAULT_RESOLUTION, MAX_BREAKS, MAX_RESOLUTION, SCRIPT_VERSION, Checker, added_instance, check_script, first_script,
-    matched_rows, moved_breakpoints, script_role,
+    BREAKS, DEFAULT_RESOLUTION, MAX_BREAKS, MAX_RESOLUTION, SCRIPT_VERSION, Blocks, Checker, added_instance, check_script, first_script,
+    matched_rows, moved_breakpoints, script_role, variable_uses, without_choice_labels,
 )
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
@@ -120,7 +120,8 @@ class EditorWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         layout.addLayout(bar)
-        self._buttons(bar, ("画面演出…", self.edit_effects, "暗転など、画面全体の演出を作り、試し再生します"),
+        self._buttons(bar, ("変数…", self.edit_variables, "ゲームと値を受け渡しする変数を決め、イベントの中で使っている変数を調べます"),
+                      ("画面演出…", self.edit_effects, "暗転など、画面全体の演出を作り、試し再生します"),
                       ("命令の名前…", self.edit_names, "この画面に表示する、命令や入力欄の名前を変えます"),
                       ("素材のフォルダ…", self.edit_roots, "スプライトと音声を置いたフォルダを決めます"),
                       ("解像度…", self.edit_resolution, "イベントを表示する画面の広さを決めます。スクリプトの位置の基準になります"))
@@ -224,7 +225,6 @@ class EditorWindow(QWidget):
         self.table = ScriptTable()
         # 問題のある行の理由を示す
         watch(self.table)
-        self.table.script.label_edited.connect(self._label_edited)
         self.table.script.memo_edited.connect(self._memo_edited)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._selection_changed())
         self.table.parameter_clicked.connect(lambda _, name: self._form and self._form.focus(name))
@@ -263,8 +263,8 @@ class EditorWindow(QWidget):
         # 右クリックのメニューと同じ項目。対象は、選んでいる行
         self.edit_actions = {}
         for name, key, run in (("コピー", "Ctrl+C", self.copy_rows), ("貼り付け", "Ctrl+V", self.paste_rows), ("切り取り", "Ctrl+X", self.cut_rows),
-                               ("複製", "Ctrl+D", self.duplicate_rows), ("削除", "Delete", self.remove_rows)):
-            action = menu.addAction(f"{name}\t{key}")
+                               ("複製", "Ctrl+D", self.duplicate_rows), ("削除", "Delete", self.remove_rows), ("範囲を選ぶ", "", self.select_block)):
+            action = menu.addAction(name + (f"\t{key}" if key else ""))
             action.triggered.connect(lambda _, run=run: run())
             self.edit_actions[name] = action
         menu.addSeparator()
@@ -610,6 +610,7 @@ class EditorWindow(QWidget):
         self._form.show_problems([item for item in self._problems if item.script == self.active_id and item.row == self._form_row])
         self._form.changed.connect(self._field_changed)
         self._form.replace_requested.connect(self.replace_command)
+        self._form.label_dropped.connect(self._drop_label)
         self.scroll.setWidget(self._form)
 
     def _choices(self, kind, parameter, row):
@@ -623,8 +624,11 @@ class EditorWindow(QWidget):
                 return [(name, item["name"]) for name, item in shared["effects"].items()]
             case "script":
                 names = [entry["scriptId"] for entry in self.document.scripts]
-            case "label":
-                names = list(dict.fromkeys(item["label"] for item in self.rows if item.get("label")))
+            case "variable":
+                own = [name for name in variable_uses(entry["script"] for entry in self.document.scripts)
+                       if name in self.checker.variables and name not in shared["variables"]]
+                return [(name, name, f"外部変数{'：' + item['memo'] if item['memo'] else ''}") for name, item in shared["variables"].items()
+                        if not (parameter.writes and item["readOnly"])] + [(name, name, "作業変数") for name in own]
             case "instance":
                 # 同じスクリプトで追加するものを先に示す
                 own = [added_instance(item) for item in self.rows]
@@ -645,28 +649,42 @@ class EditorWindow(QWidget):
 
     def _field_changed(self, changes, rebuild):
         index = self._form_row
-        self.document.set_parameters(self.active_id, index, changes, key=("field", self.active_id, index, *changes))
+        key, row = ("field", self.active_id, index, *changes), self.rows[self._form_row]
+        if any(parameter.writes and changes.get(parameter.name) for parameter in COMMANDS[row["command"]].parameters):
+            # 選択肢の結果を変数で受け取るようにしたら、以前のラベルは要らない
+            changes = {**{name: item for name, item in without_choice_labels(row)["parameters"].items() if item != row["parameters"][name]}, **changes}
+        self.document.set_parameters(self.active_id, index, changes, key=key)
         self.refresh(form=rebuild)
         if rebuild:
-            self._form.focus(next(iter(changes)))
+            self._form.focus(key[3])
 
-    def _label_edited(self, index, text):
-        self.document.set_label(self.active_id, index, text)
+    def _drop_label(self):
+        self.document.remove_label(self.active_id, self._form_row)
         QTimer.singleShot(0, self, self.refresh)
 
     def _memo_edited(self, index, text):
         self.document.set_row(self.active_id, index, {**self.rows[index], "memo": text})
         QTimer.singleShot(0, self, self.refresh)
 
-    def _pick_command(self, title):
-        picker = CommandPicker(self.names, self, title)
+    def _pick_command(self, title, inside=False):
+        picker = CommandPicker(self.names, self, title, inside)
         return picker.command if picker.exec() else None
 
     def add_row(self):
-        if self.active_id is not None and (command := self._pick_command("命令を追加")):
-            self._insert([{"command": command, "parameters": {}}])
+        if self.active_id is None:
+            return
+        chosen = self.table.chosen()
+        place = chosen[-1] + 1 if chosen else len(self.rows)
+        if command := self._pick_command("命令を追加", Blocks(self.rows).splits(place)):
+            self._insert([{"command": name, "parameters": {}} for name in (command, *self._closing(command))], place)
+            self.table.choose([place])
             if self._form is not None and self._form.controls:
                 self._form.focus(next(iter(self._form.controls)))
+
+    @staticmethod
+    def _closing(command):
+        """範囲を始める命令なら、一緒に加える終わりの命令。"""
+        return COMMANDS[command].partners if COMMANDS[command].block == "open" else ()
 
     def _insert(self, rows, index=None):
         """rows を index の行の前に加える。省くと、選んでいる行の下に加える。"""
@@ -679,7 +697,8 @@ class EditorWindow(QWidget):
     def replace_command(self, index=None):
         """命令を選び直す。index を省くと、入力欄を出している行とする。"""
         index = self._form_row if index is None else index
-        command = self._pick_command(f"別の命令に変える（{index + 1} 行目）")
+        blocks = Blocks(self.rows)
+        command = self._pick_command(f"別の命令に変える（{index + 1} 行目）", blocks.splits(index))
         if not command or command == self.rows[index]["command"]:
             return
         row, new = self.rows[index], COMMANDS[command]
@@ -688,7 +707,16 @@ class EditorWindow(QWidget):
         kept = {name: item for name, item in row["parameters"].items() if (target := new.parameter(name)) and old
                 and (source := old.parameter(name)) and source.type == target.type
                 and (not source.kinds or not target.kinds or set(source.kinds) & set(target.kinds))}
-        self.document.set_row(self.active_id, index, {**row, "command": command, "parameters": kept})
+        rows = [*self.rows[:index], {**row, "command": command, "parameters": kept}, *self.rows[index + 1:]]
+        for name in self._closing(command):
+            # 前の範囲の終わりがあれば、それを使う
+            end = {"command": name, "parameters": {}}
+            block = blocks.around(index)
+            if block is not None and block.start == index and block.end is not None:
+                rows[block.end] = {**rows[block.end], **end}
+            else:
+                rows.insert(index + 1, end)
+        self.document.set_rows(self.active_id, rows)
         self.refresh()
 
     def remove_rows(self, rows=None):
@@ -698,6 +726,16 @@ class EditorWindow(QWidget):
             self.document.remove_rows(self.active_id, rows)
             left = [index - sum(row < index for row in rows) for index in chosen if index not in rows]
             self.refresh(left or ([min(rows[0], len(self.rows) - 1)] if self.rows else []))
+
+    def select_block(self, rows=None):
+        """対象の行を含む範囲を、始まりから終わりまで選ぶ。"""
+        rows = self.table.chosen() if rows is None else rows
+        if block := self._closed_block(rows):
+            self.table.choose(range(block.start, block.end + 1))
+
+    def _closed_block(self, rows):
+        block = Blocks(self.rows).around(rows[0]) if rows else None
+        return block if block is not None and block.end is not None else None
 
     def cut_rows(self, rows=None):
         rows = self.table.chosen() if rows is None else rows
@@ -771,7 +809,9 @@ class EditorWindow(QWidget):
                      if copied else "コピーした行を、対象の行の下に加えます", "" if copied else "行をコピーしていません"),
             "切り取り": ("Ctrl+X", lambda: self.cut_rows(rows), "行をコピーして消します", off),
             "複製": ("Ctrl+D", lambda: self.duplicate_rows(rows), "同じ内容の行を、すぐ下に加えます。コピーした内容は変わりません", off),
-            "削除": ("Delete", lambda: self.remove_rows(rows), "行を消します。コピーはしません", off)}
+            "削除": ("Delete", lambda: self.remove_rows(rows), "行を消します。コピーはしません", off),
+            "範囲を選ぶ": ("", lambda: self.select_block(rows), "「もし」（If）や「繰り返す」（For）などの、始まりから終わりまでの行を選びます",
+                      off or ("" if self._closed_block(rows) else "範囲の行ではありません"))}
 
     def _show_edit_menu(self):
         """「編集」を開くときに、選んでいる行に合わせる。"""
@@ -807,7 +847,7 @@ class EditorWindow(QWidget):
             if name == "削除":
                 add("挿入", "", lambda: self.paste_rows(boundary), "コピーした行を、線で示した境目に加えます",
                     "行をコピーしていません" if not copied else "" if boundary >= 0 else "行と行の境目の近くで、メニューを開いてください")
-            add(name + (count if name != "貼り付け" else ""), *item)
+            add(name + (count if name not in ("貼り付け", "範囲を選ぶ") else ""), *item)
         menu.addSeparator()
         add(f"別の命令に変更…（{row + 1} 行目）" if count else "別の命令に変更…", "", lambda: self.replace_command(row),
             "メニューを開いた行の命令を選び直します。同じ項目の値は残します", "" if row >= 0 else "ここには行がありません")
@@ -1017,6 +1057,10 @@ class EditorWindow(QWidget):
 
     # --- 共有データの画面 ---
 
+    def edit_variables(self):
+        VariableEditor(self, self.document).exec()
+        self.refresh()
+
     def edit_effects(self):
         EffectEditor(self, self.document).exec()
         self.refresh()
@@ -1075,7 +1119,6 @@ class EditorWindow(QWidget):
         self._played = self._sent = self.document.scripts
         self._preview.scripts.setCurrentIndex(self._preview.scripts.findData(self.active_id))
         self._preview.failed.connect(self._preview_failed)
-        self._preview.values_changed.connect(self._values_changed)
         self._preview.zoom_changed.connect(self._zoom_changed)
         self._preview.locate_requested.connect(self._show_running)
         # 印で止まったときは、プレビューを手前にしたまま、行だけを示す
@@ -1140,10 +1183,6 @@ class EditorWindow(QWidget):
         if self._running is not None:
             self._running = None
             QTimer.singleShot(0, self, lambda: self.refresh(form=False))
-
-    def _values_changed(self, values):
-        self.document.set_shared("previewValues", values, key="previewValues")
-        self._show_state()
 
     def export(self):
         if self.locked:

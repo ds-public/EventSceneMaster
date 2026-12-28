@@ -3,11 +3,10 @@
 状態の中身は書き換えず、変えた部分だけを作り直す。そのため、履歴は前の状態への参照だけで済む。
 """
 
-from collections import Counter
 from copy import deepcopy
 from typing import NamedTuple
 
-from .script import BREAKS, check_asset, check_effect, check_shared, fail, new_script, new_shared, references, rename
+from .script import BREAKS, check_asset, check_effect, check_shared, check_variable, fail, new_script, new_shared, references, rename
 from .storage import new_entry, users
 
 HISTORY = 200
@@ -109,9 +108,9 @@ class Document:
     @staticmethod
     def _new_id(name, names, kind):
         if not name.strip() or name != name.strip():
-            fail("invalid_id", "", f"{kind}の ID を、前後に空白を付けずに入力してください。")
+            fail("invalid_id", "", f"{kind}の{'名前' if kind == '変数' else ' ID '}を、前後に空白を付けずに入力してください。")
         if name in names:
-            fail("duplicate_id", "", f"同じ ID の{kind}があります: {name}")
+            fail("duplicate_id", "", f"同じ{'名前' if kind == '変数' else ' ID '}の{kind}があります: {name}")
 
     def _renamed(self, kind, old, new):
         scripts = []
@@ -138,16 +137,6 @@ class Document:
         row = self.rows(script_id)[index]
         values = {**row["parameters"], **changes}
         self.set_row(script_id, index, {**row, "parameters": {name: item for name, item in values.items() if item is not None}}, key)
-
-    def set_label(self, script_id, index, label):
-        """ラベルを変える。同じ名前がほかの行になければ、移動元も変える。"""
-        entry = self.entry(script_id)
-        script = deepcopy(entry["script"])
-        old = script["rows"][index].get("label", "")
-        if old and label and Counter(row.get("label") for row in script["rows"])[old] == 1:
-            rename(script, "label", old, label)
-        script["rows"][index]["label"] = label
-        self.set_rows(script_id, script["rows"])
 
     def count_breaks(self):
         """プロジェクト全体の、ブレークポイントの数。"""
@@ -221,6 +210,18 @@ class Document:
             items = {name if item == old else item: entry if item == old else value for item, value in items.items()}
         scripts = self._renamed(kind, old, name) if old not in (None, name) else None
         self._set(scripts, {**self.shared, section: items}, key)
+
+    def set_variable(self, name, entry, old=None, key=None):
+        """外部変数を定義する。old を渡すと、その変数を変え、使っている行と文の中の名前も変える。"""
+        check_variable(name, entry)
+        self._set_item("variables", "variable", "変数", name, entry, old, key)
+
+    def remove_variable(self, name):
+        self._remove_item("variables", "variable", name)
+
+    def remove_label(self, script_id, index):
+        """以前の形式のラベルを消す。"""
+        self.set_row(script_id, index, {key: item for key, item in self.rows(script_id)[index].items() if key != "label"})
 
     def remove_asset(self, asset_id):
         self._remove_item("assets", "asset", asset_id)

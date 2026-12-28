@@ -7,16 +7,17 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
 )
 
-from .commands import CATEGORIES, COMMANDS, TIMINGS, timing_of, tween_text, value
-from .script import BREAKS
+from .commands import CATEGORIES, COMMANDS, SYMBOLS, TIMINGS, timing_of, tween_text, unused, value
+from .script import BREAKS, Blocks
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
 from .tips import Tips, put
 
-LABEL, COMMAND, PARAMETERS, MEMO = range(4)
-HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
+# STOP は、ブレークポイントの印だけを示す細い列
+STOP, COMMAND, PARAMETERS, MEMO = range(4)
+HEADERS = "", "命令", "入力パラメータ", "メモ"
 PARTS = Qt.ItemDataRole.UserRole
-MISSING = "（未設定）"
+MISSING, EMPTY = "（未設定）", "（空）"
 # 保存データには ID を入れ、画面には素材の制作ツールで付けた名前を示す型
 TITLED = {"animation", "behavior", "stateGroup", "state", "stateParameter"}
 
@@ -29,8 +30,18 @@ def summary(row, names, effects, titled=lambda kind, row: {}):
     command = COMMANDS.get(row["command"])
     if command is None:
         return [(name, name, str(item)) for name, item in row["parameters"].items()]
-    parts = []
+    parts, told = [], set()
+    for before, name in command.phrase:
+        parameter = command.parameter(name)
+        item = value(row, parameter)
+        told.add(name)
+        if unused(row, parameter) or not parameter.required and item in (None, ""):
+            continue
+        text = SYMBOLS.get(item) if parameter.type == "choice" and isinstance(item, str) else None
+        parts.append((name, before, text or (MISSING if item in (None, "", {"variable": ""}) else _text(parameter, item, names, effects))))
     for parameter in command.parameters:
+        if parameter.name in told:
+            continue
         item = value(row, parameter)
         blank = item is None or item == "" or item == []
         if blank and not parameter.required or not blank and item == parameter.default and not parameter.always_shown:
@@ -41,6 +52,16 @@ def summary(row, names, effects, titled=lambda kind, row: {}):
                       MISSING if blank else _text(parameter, item, names, effects)))
     known = {parameter.name for parameter in command.parameters}
     return parts + [(name, name, str(item)) for name, item in row["parameters"].items() if name not in known]
+
+
+def is_variable(row, name):
+    """表の要約で、値が変数の名前か。"""
+    command = COMMANDS.get(row["command"])
+    parameter = command.parameter(name) if command else None
+    if parameter is None:
+        return False
+    item = value(row, parameter)
+    return parameter.type == "variable" or parameter.type == "operand" and isinstance(item, dict) and "variable" in item
 
 
 def _text(parameter, item, names, effects):
@@ -55,7 +76,9 @@ def _text(parameter, item, names, effects):
     if parameter.type == "effect":
         return effects.get(item, {}).get("name", item) if isinstance(item, str) else str(item)
     if parameter.type == "choices" and isinstance(item, list):
-        return " / ".join(f"{part.get('text', '')} → {part.get('label', '')}" for part in item if isinstance(part, dict))
+        return " / ".join(f"{number}: {part.get('text', '')}" for number, part in enumerate(item, 1) if isinstance(part, dict))
+    if parameter.type == "operand" and isinstance(item, dict) and len(item) == 1:
+        return " ".join(str(next(iter(item.values()))).splitlines()) or EMPTY
     if isinstance(item, list):
         return ", ".join(map(str, item))
     note = f"（{parameter.negative}）" if parameter.negative and isinstance(item, (int, float)) and item < 0 else ""
@@ -63,9 +86,8 @@ def _text(parameter, item, names, effects):
 
 
 class ScriptModel(QAbstractTableModel):
-    """表示だけを受け持つ。変更は label_edited と memo_edited で伝える。"""
+    """表示だけを受け持つ。変更は memo_edited で伝える。"""
 
-    label_edited = Signal(int, str)
     memo_edited = Signal(int, str)
 
     def __init__(self, parent=None):
@@ -74,6 +96,8 @@ class ScriptModel(QAbstractTableModel):
         self.repeats = lambda row: False
         # プレビューで一時停止した行
         self.running = None
+        # 行ごとの字下げの段
+        self.depths = []
 
     def show(self, rows, problems, names, effects, titled, repeats, running=None):
         """problems は {行: [問題]}、repeats は使う素材が終わらずに繰り返すかを行から返す関数、running は赤く示す行。行の数が同じなら、選択を保ったまま描き直す。"""
@@ -81,7 +105,7 @@ class ScriptModel(QAbstractTableModel):
         if not same:
             self.beginResetModel()
         self.rows, self.problems, self.names, self.effects, self.titled = rows, problems, names, effects, titled
-        self.repeats, self.running = repeats, running
+        self.repeats, self.running, self.depths = repeats, running, Blocks(rows).depths
         if not same:
             self.endResetModel()
         elif rows:
@@ -111,7 +135,7 @@ class ScriptModel(QAbstractTableModel):
         row, column = self.rows[index.row()], index.column()
         if role == Qt.ItemDataRole.ToolTipRole:
             notes = ["プレビューで実行中の行（一時停止中）"] if index.row() == self.running else []
-            if column == LABEL:
+            if column == STOP:
                 notes += [f"プレビューを、この命令の{BREAKS[side]}で一時停止します" for side in row.get("breaks", ())]
             return "\n".join(notes + [item.message for item in self.problems.get(index.row(), ())]) or None
         if role == PARTS and column == PARAMETERS:
@@ -120,7 +144,7 @@ class ScriptModel(QAbstractTableModel):
             return None
         if column == PARAMETERS:
             return "　".join(f"{label} {text}" for _, label, text in self._summary(row))
-        return (row.get("label", ""), self.names.command(row["command"]), "", row.get("memo", ""))[column]
+        return ("", self.names.command(row["command"]), "", row.get("memo", ""))[column]
 
     def timing(self, index):
         """index 行目の動き方。"""
@@ -131,21 +155,21 @@ class ScriptModel(QAbstractTableModel):
 
     def flags(self, index):
         flags = super().flags(index) | Qt.ItemFlag.ItemIsDragEnabled
-        return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.column() in (LABEL, MEMO) else flags
+        return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.column() == MEMO else flags
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
-        if role != Qt.ItemDataRole.EditRole or index.column() not in (LABEL, MEMO):
+        if role != Qt.ItemDataRole.EditRole or index.column() != MEMO:
             return False
         text = str(value).strip()
         if text != self.data(index, role):
-            (self.label_edited if index.column() == LABEL else self.memo_edited).emit(index.row(), text)
+            self.memo_edited.emit(index.row(), text)
         return True
 
 
 class _Delegate(QStyledItemDelegate):
     """分類の色、動き方のアイコン、問題の背景、終わるまで進まない命令の下の線、入力値の要約を描く。"""
 
-    GAP, SPACE, ICON, BREAK = 5, 16, 20, 12
+    GAP, SPACE, ICON, BREAK, INDENT = 5, 16, 20, 12, 20
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -155,15 +179,19 @@ class _Delegate(QStyledItemDelegate):
     def _parts(self, option, index):
         """[(項目名, 表示名, 値, 表示名の位置, 値の位置)]"""
         left, metrics, found = option.rect.left() + 8, option.fontMetrics, []
-        for name, label, text in index.data(PARTS):
+        command = COMMANDS.get(index.model().rows[index.row()]["command"])
+        # 1 つの文として読む並びは、間を詰める
+        close = len(command.phrase) if command else 0
+        for number, (name, label, text) in enumerate(index.data(PARTS), 1):
             first, second = metrics.horizontalAdvance(label), metrics.horizontalAdvance(text)
-            found.append((name, label, text, left, left + first + self.GAP))
-            left += first + self.GAP + second + self.SPACE
+            gap = self.GAP if label else 0
+            found.append((name, label, text, left, left + first + gap))
+            left += first + gap + second + (self.GAP if number < close else self.SPACE)
         return found
 
-    def icon_rect(self, rect):
-        """命令の欄の中の、アイコンの位置。"""
-        return QRect(rect.left() + 10, rect.top() + (rect.height() - self.ICON) // 2, self.ICON, self.ICON)
+    def icon_rect(self, rect, depth=0):
+        """命令の欄の中の、アイコンの位置。depth は、字下げの段。"""
+        return QRect(rect.left() + 10 + depth * self.INDENT, rect.top() + (rect.height() - self.ICON) // 2, self.ICON, self.ICON)
 
     def part_at(self, option, index, x):
         """x の位置にある項目名。"""
@@ -176,7 +204,7 @@ class _Delegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         model, tint = index.model(), colors()
         row = model.rows[index.row()]
-        command = COMMANDS.get(row["command"])
+        command, depth = COMMANDS.get(row["command"]), model.depths[index.row()]
         option = QStyleOptionViewItem(option)
         running = index.row() == model.running
         # 実行中の行は、選んでいなくても、選んだ行と同じ描き方で赤くする
@@ -197,10 +225,11 @@ class _Delegate(QStyledItemDelegate):
             role = QPalette.ColorRole
             strong = option.palette.color(role.HighlightedText if selected else role.Text)
             weak = strong if selected else option.palette.color(role.PlaceholderText)
-            for _, label, text, first, second in self._parts(option, index):
+            for name, label, text, first, second in self._parts(option, index):
                 painter.setPen(weak)
                 painter.drawText(QRect(first, rect.top(), 10000, rect.height()), Qt.AlignmentFlag.AlignVCenter, label)
-                painter.setPen(QColor(tint["error"]) if text == MISSING and not selected else strong)
+                painter.setPen(strong if selected else QColor(tint["error"]) if text == MISSING else
+                               QColor(tint["variable"]) if is_variable(row, name) else strong)
                 painter.drawText(QRect(second, rect.top(), 10000, rect.height()), Qt.AlignmentFlag.AlignVCenter, text)
             painter.setClipping(False)
         else:
@@ -210,18 +239,21 @@ class _Delegate(QStyledItemDelegate):
                 option.palette.setColor(QPalette.ColorRole.Text, option.palette.color(QPalette.ColorRole.HighlightedText))
             option.state &= ~QStyle.StateFlag.State_MouseOver
             if index.column() == COMMAND:
-                option.rect = rect.adjusted(self.ICON + 12, 0, 0, 0)
-            elif index.column() == LABEL and row.get("breaks"):
-                option.rect = rect.adjusted(self.BREAK + 4, 0, 0, 0)
+                option.rect = rect.adjusted(self.ICON + 12 + depth * self.INDENT, 0, 0, 0)
             super().paint(painter, option, index)
         if index.column() == COMMAND:
             painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(tint[command.category] if command else tint["error"]))
+            painter.setPen(QPen(QColor("white" if selected else tint["control"]), 1))
+            for step in range(depth):
+                # 範囲の中を通る縦の線
+                left = rect.left() + 20 + step * self.INDENT
+                painter.drawLine(left, rect.top(), left, rect.bottom())
             if command is not None:
-                timing_icon(model.timing(index.row())).paint(painter, self.icon_rect(rect))
+                timing_icon(model.timing(index.row())).paint(painter, self.icon_rect(rect, depth))
         if command is not None and command.timing == "blocking":
             painter.setPen(QPen(QColor(tint["strong"]), 2))
             painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
-        if index.column() == LABEL:
+        if index.column() == STOP:
             for side in row.get("breaks", ()):
                 self._paint_break(painter, rect, side == "before", QColor(tint["running"]))
         painter.restore()
@@ -276,8 +308,11 @@ class ScriptTable(QTableView):
         header = self.horizontalHeader()
         header.setHighlightSections(False)
         header.setSectionResizeMode(PARAMETERS, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((LABEL, 96), (COMMAND, 196), (MEMO, 160)):
+        for column, width in ((STOP, 18), (COMMAND, 236), (MEMO, 160)):
             self.setColumnWidth(column, width)
+        header.setMinimumSectionSize(18)
+        self.setColumnWidth(STOP, 18)
+        header.setSectionResizeMode(STOP, QHeaderView.ResizeMode.Fixed)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
@@ -411,7 +446,7 @@ class ScriptTable(QTableView):
         super().mouseMoveEvent(event)
         tips, view, index = Tips.shared(), self.viewport(), self.indexAt(event.position().toPoint())
         kind = self.script.timing(index.row()) if index.isValid() and index.column() == COMMAND else ""
-        rect = self.itemDelegate().icon_rect(self.visualRect(index)) if kind else QRect()
+        rect = self.itemDelegate().icon_rect(self.visualRect(index), self.script.depths[index.row()]) if kind else QRect()
         if event.buttons() or not rect.contains(event.position().toPoint()):
             if tips.target is view:
                 tips.hide()
@@ -445,9 +480,12 @@ class ScriptTable(QTableView):
 
 
 class CommandPicker(QDialog):
-    """命令を、分類別の一覧と検索から選ぶ。結果は command。"""
+    """命令を、分類別の一覧と検索から選ぶ。結果は command。inside なら、範囲を始める命令を選べない。"""
 
-    def __init__(self, names, parent=None, title="命令を追加"):
+    # 1 段に並べる数
+    COLUMNS = 7
+
+    def __init__(self, names, parent=None, title="命令を追加", inside=False):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(640, 0)
@@ -467,19 +505,25 @@ class CommandPicker(QDialog):
         for line, (category, label) in enumerate(CATEGORIES.items()):
             grid.addWidget(QLabel(f'<span style="color:{tint[category]}">■</span>&nbsp;{label}&nbsp;&nbsp;'), line, 0)
             box = QWidget()
-            row = QHBoxLayout(box)
-            row.setContentsMargins(0, 2, 0, 2)
-            for command in COMMANDS.values():
-                if command.category == category:
+            lines = QVBoxLayout(box)
+            lines.setContentsMargins(0, 2, 0, 2)
+            lines.setSpacing(2)
+            found = [command for command in COMMANDS.values() if command.category == category]
+            for first in range(0, len(found), self.COLUMNS):
+                row = QHBoxLayout()
+                lines.addLayout(row)
+                for command in found[first:first + self.COLUMNS]:
                     kind = timing_of({"command": command.id, "parameters": {}})
-                    button = put(QPushButton(names.command(command.id), autoDefault=False), f"{command.description}\n{TIMINGS[kind][0]}")
+                    button = put(QPushButton(names.command(command.id), autoDefault=False), f"{command.description}\n{TIMINGS[kind][0]}",
+                                 "範囲の中に、別の範囲は置けません。中の処理を別のスクリプトに分けてください")
+                    button.setEnabled(not (inside and command.block == "open"))
                     button.setIcon(timing_icon(kind))
                     button.setProperty("words", f"{command.id} {names.command(command.id)}".casefold())
                     button.clicked.connect(lambda _, name=command.id: self.choose(name))
                     button.installEventFilter(self)
                     row.addWidget(button)
                     self.buttons[command.id] = button
-            row.addStretch()
+                row.addStretch()
             grid.addWidget(box, line, 1)
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._first)
@@ -496,7 +540,7 @@ class CommandPicker(QDialog):
 
     def _first(self):
         for name, button in self.buttons.items():
-            if not button.isHidden():
+            if not button.isHidden() and button.isEnabled():
                 self.choose(name)
                 return
 

@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPen
 from .commands import TIMINGS
 from .menu_icons import menu_icon, points
 
+PURPLE = "#7B3FC4"
 RED, BLUE, WHITE, DARK, GOLD = "#D93636", "#2673D9", "#FFFFFF", "#3A3D44", "#F2A200"
 
 
@@ -62,7 +63,23 @@ def blocking(p, _):
     p.drawLine(QPointF(12, 13.5), QPointF(15.2, 13.5))
 
 
-_DRAWS = {"parallel": parallel, "background": background, "instant": instant, "blocking": blocking}
+def control(p, _):
+    """1 本の道が、2 本に分かれる。"""
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for color, width in ((WHITE, 6), (PURPLE, 3)):
+        p.setPen(QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline(points((3, 12), (8, 12), (14, 6), (16, 6)))
+        p.drawPolyline(points((8, 12), (14, 18), (16, 18)))
+
+    def heads():
+        p.drawPolygon(points((15, 2), (22, 6), (15, 10)))
+        p.drawPolygon(points((15, 14), (22, 18), (15, 22)))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(PURPLE))
+    heads()
+
+
+_DRAWS = {"parallel": parallel, "background": background, "instant": instant, "blocking": blocking, "control": control}
 
 
 @cache

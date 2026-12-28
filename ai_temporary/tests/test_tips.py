@@ -76,7 +76,7 @@ class TipsTest(unittest.TestCase):
                 if window is not editor:
                     window.close()
         for name, command in COMMANDS.items():
-            extra = {"choices": [{"text": "", "label": ""}]} if command.parameter("choices") else {}
+            extra = {"choices": [{"text": ""}]} if command.parameter("choices") else {}
             document.insert_rows("A", 0, [row(name, **extra)])
             editor.refresh([0])
             with self.subTest(name):

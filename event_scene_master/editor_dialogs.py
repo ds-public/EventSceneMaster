@@ -1,4 +1,4 @@
-"""編集画面から開く画面。画面演出、命令の名前、素材のフォルダ、素材の登録と設定、スクリプトの設定。"""
+"""編集画面から開く画面。変数、画面演出、命令の名前、素材のフォルダ、素材の登録と設定、スクリプトの設定。"""
 
 from math import gcd
 from time import monotonic
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from .assets import ROOTS, AssetError, AssetLibrary, relative_root
 from .preview import PreviewCanvas
 from .qt_dialogs import FileDialog
-from .script import DEFAULT_RESOLUTION, EFFECT_DEFAULTS, MAX_RESOLUTION, MOTIONS, SHAPES, effect_values, rgba
+from .script import DEFAULT_RESOLUTION, EFFECT_DEFAULTS, MAX_RESOLUTION, MOTIONS, SHAPES, effect_values, rgba, variable_uses
 from .text_conversion import Names, check_names, common_names
 from .tips import put, put_tabs
 
@@ -23,7 +23,8 @@ MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges"
                  "top": "上から", "bottom": "下から"}
 SHAPE_LABELS = {"rectangle": "四角", "circle": "真円", "ellipse": "楕円"}
 ITEM = Qt.ItemDataRole.UserRole
-PROBLEM_STYLE = "color: #D9534F;"
+PROBLEM_COLOR = "#D9534F"
+PROBLEM_STYLE = f"color: {PROBLEM_COLOR};"
 # よく使う解像度。選ぶと、幅と高さの欄に入る
 RESOLUTIONS = (320, 240), (384, 216), (480, 270), DEFAULT_RESOLUTION, (960, 540), (1280, 720), (1920, 1080)
 assert set(MOTION_LABELS) == set(MOTIONS) and set(SHAPE_LABELS) == set(SHAPES)
@@ -597,6 +598,141 @@ class EffectEditor(QDialog):
     def done(self, result):
         self.stop()
         super().done(result)
+
+
+class VariableEditor(QDialog):
+    """外部変数の定義と、使用中の作業変数の一覧。変更は、すぐに編集中の内容へ反映する。"""
+
+    NAME, VALUE, READ_ONLY, MEMO, USES = range(5)
+
+    def __init__(self, parent, document):
+        super().__init__(parent)
+        self.setWindowTitle("変数")
+        self.resize(820, 520)
+        self.document, self._quiet = document, False
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+        page = QWidget()
+        inside = QVBoxLayout(page)
+        inside.addWidget(QLabel("ゲームと値を受け渡しする変数です。値は、イベントを始めるときにゲームから受け取り、終わるとゲームへ返します。"
+                                "数値も文字列として扱います。", wordWrap=True))
+        self.table = put(self._table(inside, "名前", "既定値", "イベントから書き換えない", "メモ", "使用箇所"),
+                         "ダブルクリックすると、名前、既定値、メモを変えられます。名前を変えると、使っている命令と文も変わります")
+        self.table.itemChanged.connect(self._edited)
+        row = QHBoxLayout()
+        inside.addLayout(row)
+        for text, action, tip in (("追加", self.add, "新しい外部変数を加えます"), ("削除", self.remove, "選んでいる外部変数を消します。使用中のものは消せません")):
+            button = put(QPushButton(text, autoDefault=False), tip)
+            button.clicked.connect(lambda _, run=action: run())
+            row.addWidget(button)
+        row.addStretch()
+        self.tabs.addTab(page, "外部変数")
+        page = QWidget()
+        inside = QVBoxLayout(page)
+        inside.addWidget(QLabel("命令で値を入れると作られ、イベントが終わると消える変数です。スクリプトを移っても、値は残ります。"
+                                "値を入れるだけで読まないものは、名前の打ち間違いかもしれないため、色を変えて示します。", wordWrap=True))
+        self.working = put(self._table(inside, "名前", "値を入れる箇所", "読む箇所"), "マウスを止めると、使っている場所を示します")
+        self.tabs.addTab(page, "作業変数")
+        put_tabs(self.tabs.tabBar(), ("ゲームと受け渡しをする変数", "イベントの間だけ使う変数"))
+        self.notice = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.notice.setStyleSheet(PROBLEM_STYLE)
+        layout.addWidget(self.notice)
+        close = put(QPushButton("閉じる", autoDefault=False), "この画面を閉じます。変更は、編集中の内容に反映済みです")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+        self.fill()
+
+    @staticmethod
+    def _table(layout, *headers):
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().hide()
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        layout.addWidget(table, 1)
+        return table
+
+    def fill(self, selected=None):
+        self._quiet = True
+        self.uses = variable_uses(entry["script"] for entry in self.document.scripts)
+        variables = self.document.shared["variables"]
+
+        def places(found):
+            shown = [f"「{script}」の {row + 1} 行目" for script, row in found]
+            return "\n".join(shown[:10] + ([f"ほか {len(shown) - 10} か所"] if len(shown) > 10 else []))
+
+        def put_cells(table, row, *cells):
+            for column, (text, tip) in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setToolTip(tip)
+                table.setItem(row, column, item)
+        self.table.setRowCount(len(variables))
+        for row, (name, entry) in enumerate(variables.items()):
+            found = [place for part in self.uses.get(name, {}).values() for place in part]
+            put_cells(self.table, row, (name, ""), (entry["value"], ""), ("", "ゲームから受け取るだけで、イベントでは変えない変数にします"), (entry["memo"], entry["memo"]),
+                      (f"{len(found)} か所", places(found)))
+            self.table.item(row, self.NAME).setData(ITEM, name)
+            check = self.table.item(row, self.READ_ONLY)
+            check.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
+            check.setCheckState(Qt.CheckState.Checked if entry["readOnly"] else Qt.CheckState.Unchecked)
+            self.table.item(row, self.USES).setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            if name == selected:
+                self.table.setCurrentCell(row, self.NAME)
+        working = [(name, uses) for name, uses in self.uses.items() if name not in variables]
+        self.working.setRowCount(len(working))
+        for row, (name, uses) in enumerate(working):
+            put_cells(self.working, row, (name, ""), *((f"{len(uses[key])} か所", places(uses[key])) for key in ("writes", "reads")))
+            for column in range(3):
+                item = self.working.item(row, column)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                if not uses["reads"] or not uses["writes"]:
+                    item.setForeground(QColor(PROBLEM_COLOR))
+        self._quiet = False
+
+    def add(self):
+        used = {*self.document.shared["variables"], *self.uses}
+        name = next(text for number in range(1, len(used) + 2) if (text := f"変数{number}") not in used)
+        self.document.set_variable(name, {"value": "", "readOnly": False, "memo": ""})
+        self.notice.setText("")
+        self.fill(name)
+        self.table.setFocus()
+        self.table.editItem(self.table.currentItem())
+
+    def remove(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        try:
+            self.document.remove_variable(self.table.item(row, self.NAME).data(ITEM))
+        except ValueError as error:
+            self.notice.setText(str(error))
+        else:
+            self.notice.setText("")
+            self.fill()
+
+    def _edited(self, item):
+        if self._quiet:
+            return
+        old = self.table.item(item.row(), self.NAME).data(ITEM)
+        name = self.table.item(item.row(), self.NAME).text().strip()
+        texts = [self.table.item(item.row(), column).text() for column in (self.VALUE, self.MEMO)]
+        entry = {"value": texts[0], "readOnly": self.table.item(item.row(), self.READ_ONLY).checkState() == Qt.CheckState.Checked, "memo": texts[1]}
+        message = ""
+        if name != old and name in self.uses and name not in self.document.shared["variables"]:
+            where = "、".join(dict.fromkeys(script for places in self.uses[name].values() for script, _ in places))
+            if not confirm(self, "変数の名前", f"「{name}」は、作業変数として使用中です（{where}）。\n外部変数に変えると、値をゲームと受け渡すようになります。続けますか？"):
+                QTimer.singleShot(0, self, lambda: self.fill(old))
+                return
+        try:
+            if name != old or entry != self.document.shared["variables"][old]:
+                self.document.set_variable(name, entry, old)
+        except ValueError as error:
+            message, name = str(error), old
+        self.notice.setText(message)
+        # 表の部品の処理が終わってから、作り直す
+        QTimer.singleShot(0, self, lambda: self.fill(name))
 
 
 class NameEditor(_Dialog):

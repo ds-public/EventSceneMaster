@@ -73,7 +73,7 @@ def keep_accent():
 def colors():
     """今の配色に合わせた、分類と問題の色。"""
     dark = QApplication.palette().color(QPalette.ColorRole.Base).lightness() < 128
-    names = ("flow", "sprite", "sound", "screen", "talk", "error", "error_back", "line", "strong", "checker", "checker_back", "running")
-    values = (("#a4a6b0", "#5fc48a", "#e5a746", "#c08ff0", "#6db1f7", "#ff8f86", "#4a2826", "#424349", "#a2a2ab", "#565a63", "#3c3f46", "#c62828") if dark else
-              ("#6d6f78", "#23804b", "#9a5b00", "#7a3fb0", "#0b63c4", "#b3261e", "#fdeceb", "#d0d0d4", "#67676f", "#b8c4d1", "#ffffff", "#c62828"))
+    names = ("flow", "sprite", "sound", "screen", "talk", "error", "error_back", "line", "strong", "checker", "checker_back", "running", "control", "variable", "changed")
+    values = (("#a4a6b0", "#5fc48a", "#e5a746", "#c08ff0", "#6db1f7", "#ff8f86", "#4a2826", "#424349", "#a2a2ab", "#565a63", "#3c3f46", "#c62828", "#a89bff", "#f08db5", "#5c4a10") if dark else
+              ("#6d6f78", "#23804b", "#9a5b00", "#7a3fb0", "#0b63c4", "#b3261e", "#fdeceb", "#d0d0d4", "#67676f", "#b8c4d1", "#ffffff", "#c62828", "#5b3fc4", "#a8326a", "#ffe9a8"))
     return dict(zip(names, values))

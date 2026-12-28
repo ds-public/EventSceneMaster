@@ -5,23 +5,23 @@ import unittest
 from event_scene_master.document import Document
 from event_scene_master.script import ContractError
 from event_scene_master.storage import new_entry
-from runtime_support import goto, row, script, shared
+from runtime_support import row, script, shared, variable
 
 
 class Editing(unittest.TestCase):
     def setUp(self):
-        self.document = Document([new_entry(script("A", row("Wait", "上"), goto("上"), row("AddSprite", asset="actor", instance="a"),
+        self.document = Document([new_entry(script("A", row("Wait"), row("ShowMessage", text="%名%"), row("AddSprite", asset="actor", instance="a"),
                                                    row("ScreenEffect", effect="dark"))),
                                   new_entry(script("B", row("Jump", script="A")))], shared(events=["A"]))
 
     def test_every_change_can_be_undone(self):
         document, first = self.document, self.document.state
-        changes = (lambda: document.set_label("A", 0, "先頭"), lambda: document.insert_rows("A", 1, [row("WaitAll")]),
+        changes = (lambda: document.set_variable("金", variable("1")), lambda: document.insert_rows("A", 1, [row("WaitAll")]),
                    lambda: document.remove_rows("A", [0, 2]), lambda: document.move_rows("A", [1], -1),
                    lambda: document.set_parameters("A", 0, {"duration": 2}), lambda: document.add_script("C"),
                    lambda: document.configure_script("A", "新", True), lambda: document.remove_script("B"),
                    lambda: document.set_asset("役者", {"kind": "sprite", "path": "x.json"}, "actor"),
-                   lambda: document.remove_asset("音"), lambda: document.set_shared("previewValues", {"名": "値"}))
+                   lambda: document.remove_asset("音"), lambda: document.set_variable("財布", variable("2"), "金"), lambda: document.remove_variable("財布"))
         states = [first]
         for change in changes:
             change()
@@ -52,13 +52,14 @@ class Editing(unittest.TestCase):
 
     def test_renaming_follows_references(self):
         document = self.document
-        document.set_label("A", 0, "先頭")
+        document.set_variable("名", variable())
+        document.set_variable("名前", variable("x"), "名")
         document.configure_script("A", "新", True)
         document.set_asset("役者", shared()["assets"]["actor"], "actor")
         document.set_effect("black", shared()["effects"]["dark"], "dark")
         rows = document.rows("新")
-        self.assertEqual((rows[1]["parameters"]["label"], rows[2]["parameters"]["asset"], rows[3]["parameters"]["effect"]),
-                         ("先頭", "役者", "black"))
+        self.assertEqual((rows[1]["parameters"]["text"], rows[2]["parameters"]["asset"], rows[3]["parameters"]["effect"]),
+                         ("%名前%", "役者", "black"))
         self.assertEqual(document.rows("B")[0]["parameters"]["script"], "新")
         self.assertEqual(document.shared["events"], ["新"])
         self.assertEqual(document.entry("新")["script"]["scriptId"], "新")
@@ -74,7 +75,7 @@ class Editing(unittest.TestCase):
 
     def test_moving_several_rows(self):
         self.assertEqual(self.document.move_rows("A", [2, 0], 1), [1, 3])
-        self.assertEqual([item["command"] for item in self.document.rows("A")], ["Goto", "Wait", "ScreenEffect", "AddSprite"])
+        self.assertEqual([item["command"] for item in self.document.rows("A")], ["ShowMessage", "Wait", "ScreenEffect", "AddSprite"])
         self.assertEqual(self.document.move_rows("A", [1, 3], 1), [1, 3], "端を越えない")
 
     def test_breaks_stay_with_the_row(self):

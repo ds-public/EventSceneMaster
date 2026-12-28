@@ -8,8 +8,7 @@ from PySide6.QtGui import (
     QBitmap, QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPolygonF, QRadialGradient, QRegion,
 )
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .assets import AssetError, AssetLibrary
@@ -17,6 +16,7 @@ from .particles import Emissions, read_asset
 from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_debug import DebugPanel
+from .preview_variables import VariablePanel
 from .runtime import EventRuntime, PlaybackError
 from .script import BREAKS, breakpoints, effect_values, rgba
 from .text_conversion import Names
@@ -422,73 +422,6 @@ class PreviewCanvas(QWidget):
             super().keyPressEvent(event)
 
 
-class ValueTable(QWidget):
-    """ゲームから渡される値の代わりに使う、名前と値の表。"""
-
-    changed = Signal(dict)
-
-    def __init__(self, values):
-        super().__init__()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("外部の値（台詞の %名前% に入る）"))
-        self.table = put(QTableWidget(0, 2), "ダブルクリックすると、名前と値を変えられます")
-        self.table.setHorizontalHeaderLabels(["名前", "値"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().hide()
-        layout.addWidget(self.table)
-        self.notice = QLabel(wordWrap=True)
-        self.notice.setStyleSheet("color: #D9534F;")
-        layout.addWidget(self.notice)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
-        for text, action, tip in (("追加", self.add, "名前と値の組を加えます"), ("削除", self.remove, "選んでいる組を消します")):
-            button = put(QPushButton(text), tip)
-            button.clicked.connect(lambda _, run=action: run())
-            buttons.addWidget(button)
-        buttons.addStretch()
-        for pair in values.items():
-            self._append(*pair)
-        self.table.itemChanged.connect(lambda _: self._edited())
-        self._edited(quiet=True)
-
-    def _append(self, name, value):
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        for column, text in enumerate((name, value)):
-            self.table.setItem(row, column, QTableWidgetItem(text))
-
-    def add(self):
-        names = self.values()
-        number = next(index for index in range(1, len(names) + 2) if f"名前{index}" not in names)
-        self.table.blockSignals(True)
-        self._append(f"名前{number}", "")
-        self.table.blockSignals(False)
-        self.table.editItem(self.table.item(self.table.rowCount() - 1, 0))
-        self._edited()
-
-    def remove(self):
-        if self.table.currentRow() >= 0:
-            self.table.removeRow(self.table.currentRow())
-            self._edited()
-
-    def _pairs(self):
-        # 行を足している途中は、項目がまだない
-        return [tuple(item.text() if item else "" for item in (self.table.item(row, 0), self.table.item(row, 1)))
-                for row in range(self.table.rowCount())]
-
-    def values(self):
-        return {name: value for name, value in self._pairs() if name.strip() and "%" not in name}
-
-    def _edited(self, quiet=False):
-        names = [name for name, _ in self._pairs()]
-        self.notice.setText("名前は、空にせず、% を含めないでください" if any(not name.strip() or "%" in name for name in names) else
-                            "同じ名前があります。下のものを使います" if len(set(names)) < len(names) else "")
-        self.notice.setVisible(bool(self.notice.text()))
-        if not quiet:
-            self.changed.emit(self.values())
-
-
 class PreviewWindow(QWidget):
     """スクリプトを選んで再生する画面。snapshot を渡すと、保存前の内容を再生する。
 
@@ -497,7 +430,6 @@ class PreviewWindow(QWidget):
 
     # 再生を止めた問題の場所（スクリプトの ID、行）
     failed = Signal(str, int)
-    values_changed = Signal(dict)
     zoom_changed = Signal(int)
     pause_changed = Signal(bool)
     # 編集画面で開いてほしい、実行中の場所（スクリプトの ID、行）
@@ -555,15 +487,15 @@ class PreviewWindow(QWidget):
         self.canvas = PreviewCanvas(size["width"], size["height"], self)
         self.canvas.advance_requested.connect(self.acknowledge)
         self.canvas.choice_requested.connect(self.choose)
-        self.values = ValueTable(self._snapshot["shared"]["previewValues"])
-        self.values.changed.connect(self.values_changed)
+        self.variables = VariablePanel(self._snapshot["shared"]["variables"])
+        self.variables.edited.connect(self._change_variable)
         self.debug = DebugPanel()
         self.debug.picked.connect(self._pick)
         self.debug.locate_requested.connect(lambda: self.locate_requested.emit(*self._place()[:2]))
         side = QSplitter(Qt.Orientation.Vertical)
         side.addWidget(self.debug)
-        side.addWidget(self.values)
-        side.setSizes([440, 220])
+        side.addWidget(self.variables)
+        side.setSizes([400, 260])
         put_borders(side)
         split = QSplitter()
         split.addWidget(self.canvas)
@@ -635,6 +567,16 @@ class PreviewWindow(QWidget):
                                  "命令": self.names.command(command) if command else "",
                                  "呼び出し元": " → ".join(self.engine.calls) if self.running else "", "BGM": text})
 
+    def _show_variables(self):
+        if self.engine is not None:
+            places = {name: f"{row + 1} 行目（{script}）" for name, (script, row) in self.engine.places.items()}
+            self.variables.show_values(self.engine.externals, self.engine.working, places, self.running and self.paused)
+
+    def _change_variable(self, name, value):
+        """一時停止中に書き換えた値を、この再生だけで使う。"""
+        if self.running and self.paused:
+            self.engine.change(name, value)
+
     def _show_instances(self):
         self.debug.show_instances([(name, self._assets[name], sprite.LABEL)
                                    for name, (sprite, _) in self.canvas.sprites.items()])
@@ -658,6 +600,7 @@ class PreviewWindow(QWidget):
                 self.canvas.setFocus()
         self._show_progress()
         self._show_controls()
+        self._show_variables()
         self.pause_changed.emit(on)
         if not on and self.running and self.engine.broken is not None:
             self._advanced(self.engine.resume())
@@ -704,11 +647,12 @@ class PreviewWindow(QWidget):
             self.canvas.virtual_size = size["width"], size["height"]
             self._fit_zoom()
         self._library = AssetLibrary(self.store.root, snapshot["shared"])
+        self.variables.define(snapshot["shared"]["variables"])
         self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,
                                    duration=lambda asset, animation: self._sprite(asset).duration(animation),
                                    states=lambda asset: self._sprite(asset).states(),
                                    loops=lambda asset, behavior: self._sprite(asset).behavior(behavior)["loop"],
-                                   inputs=self.values.values() if inputs is None else inputs)
+                                   inputs=self.variables.starts() if inputs is None else inputs)
         self.engine.breaks = breakpoints(entry["script"] for entry in snapshot["scripts"]) if self._breaks is None else self._breaks
         self._first = script_id or self.scripts.currentData()
         self.engine.start(self._first, *self.canvas.virtual_size)
@@ -745,6 +689,7 @@ class PreviewWindow(QWidget):
         elif broken is not None:
             self.pause()
         self._show_debug()
+        self._show_variables()
         self._show_controls()
         if broken is not None:
             self.broke.emit(*broken[:2])

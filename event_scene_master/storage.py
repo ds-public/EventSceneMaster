@@ -12,7 +12,7 @@ from .assets import ROOTS, AssetLibrary
 from . import project_file, working
 from .process_owner import process_identity
 from .script import (
-    Checker, ContractError, check_asset, check_effect, check_resolution, check_script, check_shared, fail, new_shared, read_json,
+    Checker, ContractError, check_asset, check_effect, check_resolution, check_script, check_shared, check_variable, fail, new_shared, read_json,
     references, write_json,
 )
 from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
@@ -50,7 +50,7 @@ def new_entry(script: dict) -> dict:
 
 
 def users(scripts: list[dict], kind: str, name: str) -> list[str]:
-    """素材か画面演出を使っているスクリプト。"""
+    """素材、画面演出、変数を使っているスクリプト。"""
     return [entry["scriptId"] for entry in scripts if any(item == name for _, item in references(entry["script"], kind))]
 
 
@@ -370,6 +370,7 @@ class ProjectStore:
             session = self._session(db)
             self._authorize(session, token, required=True)
             draft = json.loads(session["draft"])
+            check_shared(draft["shared"])
             result = action(draft["scripts"], draft["shared"])
             check_shared(draft["shared"])
             self._authorize(self._session(db), token, required=True)
@@ -473,16 +474,16 @@ class ProjectStore:
             return {f"{kind}Id": name}
         return self._edit(token, remove)
 
-    def set_value(self, token: str, name: str, value: str | None) -> dict:
-        """プレビューで使う外部の値。None なら消す。"""
+    def set_variable(self, token: str, name: str, value: str, **changes) -> dict:
+        """外部変数の定義の追加と更新。changes は readOnly と memo で、省いたものは変えない。"""
         def update(scripts, shared):
-            values = shared["previewValues"]
-            if value is None:
-                values.pop(name, None)
-            else:
-                values[name] = value
-            return {"previewValues": values}
+            entry = {"readOnly": False, "memo": "", **shared["variables"].get(name, {}), "value": value, **changes}
+            shared["variables"][name] = check_variable(name, entry)
+            return {"name": name, **entry}
         return self._edit(token, update)
+
+    def remove_variable(self, token: str, name: str) -> dict:
+        return self._remove_shared(token, "variables", "variable", name)
 
     def find_assets(self, token: str | None = None) -> dict:
         """素材のルートフォルダにある候補。"""

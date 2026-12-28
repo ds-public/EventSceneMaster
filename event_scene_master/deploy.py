@@ -13,8 +13,9 @@ from .storage import ProjectError, ProjectStore, _write_new
 _SETTINGS = "EventSceneSettings.json"
 _ASSETS = "EventSceneAssets.json"
 _EFFECTS = "EventSceneEffects.json"
+_VARIABLES = "EventSceneVariables.json"
 _SCRIPTS = "EventSceneScripts"
-VERSION = 2
+VERSION = 3
 
 
 def _file_name(script_id: str) -> str:
@@ -37,6 +38,8 @@ def _documents(snapshot: dict) -> dict[str, dict]:
         _ASSETS: {"formatVersion": VERSION, "assets": shared["assets"]},
         _EFFECTS: {"formatVersion": VERSION, "effects": {
             name: {key: item for key, item in effect_values(effect).items() if key != "memo"} for name, effect in shared["effects"].items()}},
+        _VARIABLES: {"formatVersion": VERSION, "variables": {
+            name: {key: item for key, item in entry.items() if key != "memo"} for name, entry in shared["variables"].items()}},
     }
     for index, entry in enumerate(entries):
         script = deepcopy(entry["script"])
@@ -45,8 +48,6 @@ def _documents(snapshot: dict) -> dict[str, dict]:
             row.pop("breaks", None)
             # ゲームが命令の既定値を知らなくても読めるように補う
             row["parameters"] = {name: item for name, item in values(row).items() if item is not None}
-            if not row.get("label"):
-                row.pop("label", None)
         name = _file_name(entry["scriptId"])
         documents[f"{_SCRIPTS}/{index:03}_{name}/{name}.json"] = script
     return documents
@@ -74,10 +75,11 @@ def _load(root: Path) -> dict:
     shared = {**new_shared(), "resolution": settings.get("resolution"),
               "settings": {key: settings.get(key) for key in ("viewportPivot", "executionLimits")},
               "events": settings.get("events"), "assets": _read(root, _ASSETS).get("assets"),
-              "effects": {name: {"memo": "", **effect} for name, effect in _read(root, _EFFECTS).get("effects", {}).items()}}
+              "effects": {name: {"memo": "", **effect} for name, effect in _read(root, _EFFECTS).get("effects", {}).items()},
+              "variables": {name: {"memo": "", **entry} for name, entry in _read(root, _VARIABLES).get("variables", {}).items()}}
     checker = Checker(scripts, check_shared(shared))
-    # 対象外にしたスクリプトへの移動と、そこで追加するインスタンスは、出力を妨げない
-    problems = [item for item in checker.problems() if item.code not in ("unknown_script", "unknown_instance")]
+    # 対象外にしたスクリプトへの移動と、そこで追加するインスタンスと変数は、出力を妨げない
+    problems = [item for item in checker.problems() if item.code not in ("unknown_script", "unknown_instance", "unknown_variable")]
     if problems:
         raise ContractError(problems)
     warnings = [{"code": "excluded_reference", "scriptId": script["scriptId"], "row": row, "targetScriptId": target,

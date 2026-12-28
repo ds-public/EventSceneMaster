@@ -1,0 +1,30 @@
+{
+	"type": "EventScript",
+	"formatVersion": 5,
+	"scriptId": "背景を出す",
+	"rows": [
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "草原",
+				"instance": "背景",
+				"priority": -100
+			},
+			"memo": "ほかのスプライトは 0 前後なので、いちばん奥になる"
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "背景",
+				"animation": "Drift",
+				"loop": true
+			},
+			"memo": "雲が流れ続ける"
+		},
+		{
+			"command": "Return",
+			"parameters": {},
+			"memo": ""
+		}
+	]
+}
