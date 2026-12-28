@@ -20,16 +20,16 @@
 
 | 動き方 | アイコン | 内容 | 命令 |
 | --- | --- | --- | --- |
-| A `parallel` | 赤。流れた先に壁がある矢印 | 次の行と並行して続く。`WaitAll` が終わりを待つ | `awaited` が真の `Tween`、`PlayAnimation`、`StopAnimation`、`PlayState`、`SetParameter`、`ScreenEffect`、`PlaySe`、`StopBgm` |
+| A `parallel` | 赤。流れた先に壁がある矢印 | 次の行と並行して続く。`WaitAll` が終わりを待つ | `awaited` が真の `Tween`、`PlayAnimation`、`StopAnimation`、`PlayState`、`SetParameter`、`PlayParticle`、`StopParticle`、`ScreenEffect`、`PlaySe`、`StopBgm` |
 | B `background` | 青。途切れながら流れ去る矢印 | 次の行と並行して続く。`WaitAll` は待たない | `PlayBgm`、`awaited` が偽の上の命令、ループする `PlayAnimation` |
-| C `instant` | 白い四角と稲妻 | その場で終わり、後のフレームに動きが残らない | `AddSprite`、`RemoveSprite`、`Goto`、`Jump`、`Call`、`Return`、秒数が 0 の `Tween` と `StopBgm`、`blend` が 0 の `StopAnimation` |
+| C `instant` | 白い四角と稲妻 | その場で終わり、後のフレームに動きが残らない | `AddSprite`、`AddParticle`、`RemoveSprite`、`Goto`、`Jump`、`Call`、`Return`、秒数が 0 の `Tween` と `StopBgm`、`blend` が 0 の `StopAnimation` |
 | D `blocking` | 丸いストップウォッチ | 終わるまで次の行へ進まない | `Wait`、`WaitAll`、`WaitEvent`、`ShowMessage`、`ShowChoices` |
 
 - 種類は入力値から決まり、値を変えるとアイコンも変わる。
 - ループするものと秒数が 0 のものは待つ対象にならないため、`awaited` の入力欄を使えなくする。
-- 終わる時期が素材で決まる `PlaySe` は、再生する側から終わりの通知（`media_finished`）を受け取るまで待つ。
+- 終わる時期が素材で決まる `PlaySe`、`PlayParticle`、`StopParticle` は、再生する側から終わりの通知（`media_finished`）を受け取るまで待つ。
 
-## 2. 次のビルドの命令（20 種類）
+## 2. 次のビルドの命令（23 種類）
 
 ### 流れ
 
@@ -64,6 +64,22 @@
 - `PlayState` は、SpriteMaster で作った切り替え方（アニメーションステート群）で再生する。詳細は [ステートの再生](#ステートの再生) に示す。
 - `Tween` は 1 行で 1 項目を動かす。項目は、位置、拡大率、回転、不透明度とする。移動しながら透明にするときは、2 行を並べる。
 - 緩急の種類は SpriteMaster と同じものを使う。
+- `RemoveSprite` と `Tween` は、パーティクルのインスタンスにも使う。ほかの命令は、複合スプライトかパーティクルのどちらかに限り、合わないインスタンスを指定したらエラーにする。
+
+### パーティクル
+
+| 共通名 | 個別名の例 | 入力パラメータ | 次の行へ | 実行中のとき | 待機 |
+| --- | --- | --- | --- | --- | --- |
+| `AddParticle` | パーティクル追加 | `AddSprite` と同じ | すぐ | なし | — |
+| `PlayParticle` | パーティクル再生 | インスタンス名、挙動、待機で待つか | すぐ | 置き換え（同じインスタンスの場合） | 選べる（待つ）。繰り返す挙動は待たない |
+| `StopParticle` | パーティクル停止 | インスタンス名、待機で待つか | すぐ | 置き換え（同じインスタンスの場合） | 選べる（待たない） |
+
+- `AddParticle` は置くだけで、`PlayParticle` を実行するまで粒子は出ない。位置は発生原点で、`Tween` で動かせる。
+- 繰り返すか、始めた時点で出ている粒子（`warmupTime`）、散り方を毎回変えるかは、素材の挙動の設定に従う。
+- 別の挙動を始めるか、`StopParticle` を実行すると、粒子を出すのをやめ、出ている粒子は寿命まで残す。すぐに消すときは `RemoveSprite` を使う。
+- `WaitAll` は、最後の粒子が消えるまで待つ。繰り返す挙動は、`awaited` を真にした `StopParticle` の後だけ待つ。
+- インスタンスを動かしたとき、挙動の `simulationSpace` が `Local` なら粒子も一緒に動く。`World` なら、粒子が生まれた時の位置、拡大率、回転、左右反転を保ち、通った跡に残る。不透明度は、どちらも今の値を使う。
+- 粒子が終わっても、インスタンスは残る。同じ名前で `PlayParticle` を繰り返せる。
 
 ### ステートの再生
 
@@ -171,6 +187,5 @@
 | --- | --- |
 | `SetVariable`、`If`、`For` | 変数、条件によるラベルへの移動、回数を決めた繰り返し |
 | `PlayJingle` | Jingle の再生。`PlaySe` と同じく、`awaited` で待つかを選べるようにする。再生中の BGM の扱い（止める、小さくする、終了後に戻す）を決める必要がある |
-| `AddParticle`、`PlayParticle`、`StopParticle` | パーティクルの追加、挙動の再生と停止 |
 | `StopSe` | 再生中の SE の停止 |
 | `ShakeScreen`、`FlashScreen` | 画面の揺れとフラッシュ |

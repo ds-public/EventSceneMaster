@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushBu
 
 from .assets import described, identity, titles
 from .motion import LAYERS, Motions, span
-from .particles import ParticleEffect
+from .particles import ParticleEffect, read_asset
 from .preview_sprites import CompositeSprite
 from .theme import colors
 from .tips import put, put_choice, put_seconds
@@ -85,7 +85,7 @@ class _Behavior:
         return time % self.span if self.loop and time != self.span else time
 
     def paint(self, painter, time):
-        self.effect.paint(painter, self.playing.sprites(time))
+        self.effect.paint_sprites(painter, self.playing.sprites(time))
 
 
 class _View(QWidget):
@@ -216,7 +216,7 @@ class AssetPlayer(QWidget):
     def open(self, kind, path):
         """素材を読んで示す。読めなければ、理由を示す。"""
         try:
-            self.asset = (ParticleEffect if kind == "particle" else CompositeSprite)(path)
+            self.asset = read_asset(kind, path)
             about = ({key: described(item) for key, item in self.asset.behaviors.items()} if self.particle
                      else self.asset.about)
             self._fill(about)

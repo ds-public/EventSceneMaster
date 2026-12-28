@@ -11,11 +11,10 @@ from PySide6.QtWidgets import (
 )
 
 from .assets import AssetError, AssetLibrary
-from .motion import Motions
+from .particles import Emissions, read_asset
 from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_debug import DebugPanel
-from .preview_sprites import CompositeSprite
 from .runtime import EventRuntime, PlaybackError
 from .script import rgba
 from .text_conversion import Names
@@ -116,6 +115,15 @@ def outlined(image, thickness):
     painter.setCompositionMode(modes.CompositionMode_DestinationOut)
     painter.drawImage(0, 0, image)
     painter.end()
+    if QRegion(QBitmap.fromImage(result.createAlphaMask())).isEmpty():
+        # 背景のように画面を埋める絵では、線が画面の外に出るため、縁の内側に引く
+        edge = thickness + max(1, thickness // 2)
+        painter = QPainter(result)
+        for color, start, stop in ((OUTLINE, 0, thickness), (OUTLINE_EDGE, thickness, edge)):
+            painter.setPen(QColor(color))
+            for inset in range(start, stop):
+                painter.drawRect(result.rect().adjusted(inset, inset, -inset - 1, -inset - 1))
+        painter.end()
     return result
 
 
@@ -579,7 +587,8 @@ class PreviewWindow(QWidget):
     def _sprite(self, asset_id):
         if asset_id not in self._decoded:
             try:
-                self._decoded[asset_id] = CompositeSprite(self._library.file(asset_id))
+                kind = self._library.shared["assets"][asset_id]["kind"]
+                self._decoded[asset_id] = read_asset(kind, self._library.file(asset_id))
             except AssetError as error:
                 raise PlaybackError(error.code, str(error)) from error
             except (ValueError, KeyError, TypeError, OSError) as error:
@@ -607,6 +616,7 @@ class PreviewWindow(QWidget):
         self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,
                                    duration=lambda asset, animation: self._sprite(asset).duration(animation),
                                    states=lambda asset: self._sprite(asset).states(),
+                                   loops=lambda asset, behavior: self._sprite(asset).behavior(behavior)["loop"],
                                    inputs=self.values.values() if inputs is None else inputs)
         self._first = script_id or self.scripts.currentData()
         self.engine.start(self._first, *self.canvas.virtual_size)
@@ -625,7 +635,12 @@ class PreviewWindow(QWidget):
         if self.engine is None:
             return None
         self.canvas.now = now
+        for _, motion in self._emissions():
+            for operation in motion.finished(now):
+                self.engine.media_finished(operation)
         result = self.engine.advance(now)
+        for name, motion in self._emissions():
+            motion.follow(now, self.canvas.sprites[name][1])
         self.canvas.update()
         if result is not None:
             self.timer.stop()
@@ -634,6 +649,10 @@ class PreviewWindow(QWidget):
         self._show_debug()
         self._show_controls()
         return result
+
+    def _emissions(self):
+        """パーティクルの (インスタンスの名前, 再生の状態)。"""
+        return [item for item in self.canvas.motions.items() if isinstance(item[1], Emissions)]
 
     def _show_progress(self, note=""):
         self._show(("一時停止中" if self.paused else "再生中") + (f"　{note}" if note else ""))
@@ -680,7 +699,7 @@ class PreviewWindow(QWidget):
             case "sprite_shown":
                 asset = self._sprite(event["asset"])
                 canvas.sprites[event["instance"]] = asset, event["pose"]
-                canvas.motions[event["instance"]] = Motions(asset.animations)
+                canvas.motions[event["instance"]] = asset.motion()
                 self._assets[event["instance"]] = event["asset"]
                 self._show_instances()
             case "sprite_updated":
@@ -689,6 +708,8 @@ class PreviewWindow(QWidget):
                 canvas.sprites.pop(event["instance"], None)
                 canvas.motions.pop(event["instance"], None)
                 self._show_instances()
+            case "particle_stopped":
+                canvas.motions[event["instance"]].stop(event["time"])
             case "motion":
                 self._move(event, event["at"])
             case "screen":
@@ -722,6 +743,10 @@ class PreviewWindow(QWidget):
         elif event["kind"] == "animation":
             # 終わった後も最後の姿を保つため、終わりの通知では何もしない
             self._move(data, event["time"])
+        elif event["kind"] == "particle":
+            motion = self.canvas.motions[data["instance"]]
+            motion.follow(event["time"], self.canvas.sprites[data["instance"]][1])
+            motion.play(operation_id, data["behavior"], event["time"])
 
     def _move(self, data, at):
         """レイヤーの動きを、時刻 at から始めるか、止める。"""

@@ -395,7 +395,8 @@ class ProjectStore:
             else:
                 entry["script"] = script
             problems = Checker((item["script"] for item in scripts), shared,
-                               (library := AssetLibrary(self.root, shared)).animations, library.states).script(script)
+                               (library := AssetLibrary(self.root, shared)).animations, library.states,
+                               library.behaviors).script(script)
             return {"scriptId": name, "problems": [vars(item) for item in problems]}
         return self._edit(token, update)
 
@@ -501,7 +502,8 @@ class ProjectStore:
     def review(self, scripts: list[dict], shared: dict) -> dict:
         """デプロイを妨げる問題と、妨げない警告。"""
         library = AssetLibrary(self.root, shared)
-        checker = Checker((entry["script"] for entry in scripts), shared, library.animations, library.states)
+        checker = Checker((entry["script"] for entry in scripts), shared, library.animations, library.states,
+                          library.behaviors)
         selected = {entry["scriptId"] for entry in scripts if entry["deploy"]}
         warnings = [{"code": "unknown_event", "scriptId": name, "message": f"イベントの起点「{name}」がありません。"}
                     for name in shared["events"] if name not in checker.ids]

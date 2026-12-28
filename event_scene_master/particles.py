@@ -4,7 +4,7 @@
 周期、番号、経過時間だけで決まるため、同じ乱数の値なら同じ動きになる。
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import namedtuple
 from dataclasses import dataclass
 from math import atan2, ceil, cos, degrees, exp, floor, hypot, radians, sin, sqrt
@@ -15,7 +15,7 @@ from PySide6.QtGui import QPainter, QTransform
 
 from .easing import ease
 from .motion import sample
-from .preview_sprites import DEFAULTS, SpriteAsset, snapped
+from .preview_sprites import DEFAULTS, CompositeSprite, SpriteAsset, snapped
 from .runtime import PlaybackError
 from .script import rgba
 
@@ -122,9 +122,12 @@ class _Emitter:
             self.frames, tracks = asset.animations[use["name"]]
             self.track = {name: keys for name, keys in next(iter(tracks.values()), {}).items() if name != "elementId" and keys}
         self.alive = {}
+        # 粒子を出すのをやめた時刻
+        self.stopped = None
 
     def births(self, low, high):
         """low より後、high 以前に発生する粒子の (発生時刻, 周期, 番号)。"""
+        high = high if self.stopped is None else min(high, self.stopped)
         if high < 0 or not self.steady and not self.bursts:
             return []
         cycles = range(max(0, floor((low - self.last) / self.span)), floor(high / self.span) + 1) if self.loop else (0,)
@@ -155,17 +158,33 @@ class _Emitter:
         span = self.data["initial"]["lifetime"]
         return span["min"] + (span["max"] - span["min"]) * draw(self.base, cycle, index, LIFETIME) / 2 ** 32
 
-    def sprites(self, now):
-        """奥から順に、描く粒子。"""
+    def check(self):
+        """粒子が多すぎれば、エラーにする。増えきるのは、一度に出す時刻か、出し終わる時刻。"""
+        ends = {self.last, *(burst["time"] for burst in self.bursts)}
+        base = ceil(self.life / self.span) * self.span if self.loop else 0
+        for end in ends:
+            self.births(base + end - self.life, base + end)
+
+    def end(self):
+        """最後の粒子が消える時刻。繰り返す間は None。"""
+        if self.loop and self.stopped is None:
+            return None
+        last = self.last if self.stopped is None else self.stopped if self.loop else min(self.last, self.stopped)
+        return max((birth + self.lifetime(cycle, index) for birth, cycle, index in self.births(last - self.life, last)), default=0)
+
+    def sprites(self, now, origin=None, snap=True):
+        """奥から順に、描く粒子。origin は、発生時刻から、画面に残す粒子の置き場所を返す関数。"""
         alive, result = {}, []
         for birth, cycle, index in sorted(self.births(now - self.life, now)):
             particle = self.alive.get((cycle, index)) or _Particle(self, birth, cycle, index)
             age = now - birth
             if 0 <= age < particle.life:
                 alive[cycle, index] = particle
-                sprite = particle.sprite(self, age)
+                sprite = particle.sprite(self, age, snap)
+                if origin is not None and particle.outer is None:
+                    particle.outer = origin(birth)
                 if sprite is not None:
-                    result.append(sprite)
+                    result.append(sprite if origin is None else sprite._replace(transform=sprite.transform * particle.outer))
         self.alive = alive
         return result
 
@@ -204,9 +223,9 @@ class _Particle:
         self.rotation, self.spin = pick(ROTATION, initial["rotation"]), pick(SPIN, initial["angularVelocity"])
         self.scale, blend, self.start = pick(SCALE, initial["scale"]), pick(COLOR), pick(START)
         self.color = [a + (b - a) * blend for a, b in zip(rgba(initial["color"]["min"]), rgba(initial["color"]["max"]))]
-        self.state = None
+        self.state = self.outer = None
 
-    def sprite(self, emitter, age):
+    def sprite(self, emitter, age, snap):
         data, part = emitter.data, emitter.element
         (x, y), (vx, vy), self.state = travel(self.place, self.velocity, *self.forces, age * FPS, self.state)
         rotation = self.rotation + self.spin * age
@@ -224,9 +243,8 @@ class _Particle:
             return None
         turn = QTransform().rotate(rotation).scale(scale, scale)
         dx, dy = turn.map(float(part["position"]["x"]), float(part["position"]["y"]))
-        # 発生原点は動かさないため、simulationSpace による違いはない
         place = QTransform.fromTranslate(x + data["offset"]["x"] + dx, y + data["offset"]["y"] + dy)
-        place = turn * snapped(place)
+        place = turn * (snapped(place) if snap else place)
         place.rotate(part["rotation"])
         place.scale(part["scale"] * (-1 if part["flipX"] else 1), part["scale"] * (-1 if part["flipY"] else 1))
         return Sprite(part["image"], (width, height), part["pivot"], place, color, data["blendMode"] == "Additive")
@@ -252,9 +270,7 @@ class Playing:
 
     def finish(self):
         """ループしないときに、最後の粒子が消える秒数。"""
-        end = max((birth + emitter.lifetime(cycle, index) for emitter in self.emitters
-                   for birth, cycle, index in emitter.births(emitter.last - emitter.life, emitter.last)), default=0)
-        return max(0, end - self.behavior["warmupTime"])
+        return max(0, max((emitter.end() for emitter in self.emitters), default=0) - self.behavior["warmupTime"])
 
     @property
     def span(self):
@@ -265,10 +281,68 @@ class Playing:
     def additive(self):
         return any(emitter.data["blendMode"] == "Additive" for emitter in self.emitters)
 
-    def sprites(self, time):
+    def sprites(self, time, origin=None, snap=True):
         """奥から順に、描く粒子。"""
         now = time + self.behavior["warmupTime"]
-        return [sprite for emitter in self.emitters for sprite in emitter.sprites(now)]
+        return [sprite for emitter in self.emitters for sprite in emitter.sprites(now, origin, snap)]
+
+
+class Emissions:
+    """イベントシーンでの、1 つのインスタンスの再生。前の挙動の残りの粒子も描く。時刻は、イベントの時刻。"""
+
+    def __init__(self, effect):
+        self.effect = effect
+        # [(実行処理の番号, 始めた時刻, 再生)]
+        self.playing = []
+        # インスタンスの置き場所の記録 [(時刻, 変換)]。画面に残す粒子（World）が使う
+        self.trail = []
+
+    def play(self, operation, behavior_id, now):
+        self.stop(now)
+        playing = self.effect.play(behavior_id)
+        for emitter in playing.emitters:
+            emitter.check()
+        self.playing.append((operation, now, playing))
+
+    def stop(self, now):
+        """粒子を出すのをやめる。"""
+        for _, started, playing in self.playing:
+            for emitter in playing.emitters:
+                if emitter.stopped is None:
+                    emitter.stopped = now - started + playing.behavior["warmupTime"]
+
+    def follow(self, now, pose):
+        """時刻 now での、インスタンスの置き場所を記録する。"""
+        self.trail.append((now, SpriteAsset.placed(pose)))
+        longest = max((emitter.life for _, _, playing in self.playing for emitter in playing.emitters), default=0)
+        # 生きている粒子が発生した時刻より前のものは、1 つだけ残す
+        del self.trail[:max(0, bisect_left(self.trail, now - longest, key=lambda item: item[0]) - 1)]
+
+    def finished(self, now):
+        """すべての粒子が消えた再生を除き、その番号を返す。"""
+        ended = [item for item in self.playing if not any(
+            (end := emitter.end()) is None or now - item[1] + item[2].behavior["warmupTime"] < end for emitter in item[2].emitters)]
+        self.playing = [item for item in self.playing if item not in ended]
+        return [operation for operation, _, _ in ended]
+
+    def _place(self, time):
+        """時刻 time での置き場所。記録の間は、線形に補う。"""
+        index = bisect_right(self.trail, time, key=lambda item: item[0])
+        if index in (0, len(self.trail)):
+            return self.trail[max(0, index - 1)][1]
+        (begin, first), (end, second) = self.trail[index - 1:index + 1]
+        rate = (time - begin) / (end - begin)
+        return QTransform(*(a + (b - a) * rate for a, b in zip(*(
+            (item.m11(), item.m12(), item.m21(), item.m22(), item.dx(), item.dy()) for item in (first, second)))))
+
+    def groups(self, now):
+        """奥から順に、(置き場所, 描く粒子)。置き場所が None の粒子は、画面の上の位置を持つ。"""
+        for _, started, playing in self.playing:
+            if playing.behavior["simulationSpace"] == "World":
+                zero = started - playing.behavior["warmupTime"]
+                yield None, playing.sprites(now - started, lambda birth, zero=zero: self._place(zero + birth), False)
+            else:
+                yield self.trail[-1][1], playing.sprites(now - started, snap=False)
 
 
 class ParticleEffect(SpriteAsset):
@@ -281,24 +355,41 @@ class ParticleEffect(SpriteAsset):
         self.nodes = {item["id"]: item for item in self.elements}
         self.behaviors = {item["id"]: item for item in self.definition["behaviors"]}
 
+    def motion(self):
+        return Emissions(self)
+
+    def behavior(self, name):
+        if name not in self.behaviors:
+            raise PlaybackError("unknown_behavior", f"挙動「{name}」がありません")
+        return self.behaviors[name]
+
     def play(self, behavior_id, loop=None, seed=None):
         """loop と seed を省くと、保存された設定に従う。"""
-        behavior = self.behaviors[behavior_id]
+        behavior = self.behavior(behavior_id)
         loop = behavior["loop"] if loop is None else loop
         if seed is None:
             seed = behavior["random"]["seed"] if behavior["random"]["mode"] == "Fixed" else new_seed()
         return Playing(behavior, [_Emitter(self, item, behavior["duration"], loop, seed) for item in behavior["emitters"]], loop, seed)
 
-    def paint(self, painter, sprites):
+    def paint(self, painter, pose, motion, now=0):
+        """イベントシーンでの、時刻 now の姿を描く。"""
+        for outer, sprites in motion.groups(now):
+            painter.save()
+            if outer is not None:
+                painter.setWorldTransform(outer, True)
+            self.paint_sprites(painter, sprites, pose["alpha"])
+            painter.restore()
+
+    def paint_sprites(self, painter, sprites, opacity=1):
         for item in sprites:
             painter.save()
             painter.setWorldTransform(item.transform, True)
-            red, green, blue, alpha = (round(value * 255) for value in item.color)
+            red, green, blue, alpha = (round(value * 255) for value in (*item.color[:3], item.color[3] * opacity))
             if item.additive:
                 # Qt の加算は、明るさを上限で切ってから不透明度を掛ける。先に色へ掛けておく
                 painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             else:
-                painter.setOpacity(item.color[3])
+                painter.setOpacity(item.color[3] * opacity)
                 alpha = 255
             self.draw(painter, item.image, item.size, item.pivot, (red, green, blue, alpha))
             painter.restore()
@@ -311,3 +402,8 @@ class ParticleEffect(SpriteAsset):
             for item in playing.sprites(end * step / 40):
                 found |= item.transform.mapRect(self.solid(item.image, item.size, item.pivot))
         return found
+
+
+def read_asset(kind, path):
+    """種別に合う読み込み方で、スプライトの素材を読む。"""
+    return (ParticleEffect if kind == "particle" else CompositeSprite)(path)

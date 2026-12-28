@@ -109,6 +109,7 @@ class AssetLibrary:
         self.shared = shared
         self._animations = {}
         self._states = {}
+        self._behaviors = {}
         self._about = {}
 
     def root(self, name: str) -> Path:
@@ -158,6 +159,17 @@ class AssetLibrary:
                 found = None
             self._states[asset_id] = found
         return self._states[asset_id]
+
+    def behaviors(self, asset_id: str) -> dict | None:
+        """パーティクルの挙動の {ID: 名前と説明}。読めなければ None。"""
+        if asset_id not in self._behaviors:
+            try:
+                data = _read(self.file(asset_id))
+                found = {item["id"]: described(item) for item in data.get("behaviors", [])}
+            except (AssetError, OSError, KeyError, TypeError, AttributeError):
+                found = None
+            self._behaviors[asset_id] = found
+        return self._behaviors[asset_id]
 
     def about(self, asset_id: str) -> dict:
         """制作ツールで付けた名前と説明。ファイルが見つからなければ空。"""

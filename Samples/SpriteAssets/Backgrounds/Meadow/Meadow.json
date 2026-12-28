@@ -1,0 +1,290 @@
+{
+	"type": "CompositeSprite",
+	"formatVersion": 2,
+	"name": "草原",
+	"memo": "山と森の見える、晴れた草原の背景です。640×360 の画面に合わせています。\n下の中央が原点です。「雲が流れる」をループ再生します。",
+	"elements": [
+		{
+			"parentId": null,
+			"image": null,
+			"size": {
+				"width": 0,
+				"height": 0
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 0,
+				"y": 0
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "Root"
+		},
+		{
+			"parentId": "Root",
+			"image": "Sky",
+			"size": {
+				"width": 640,
+				"height": 368
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0.5,
+				"y": 0
+			},
+			"position": {
+				"x": 0,
+				"y": -8
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "Sky"
+		},
+		{
+			"parentId": "Root",
+			"image": null,
+			"size": {
+				"width": 0,
+				"height": 0
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 0,
+				"y": 0
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 1,
+			"id": "CloudsFar"
+		},
+		{
+			"parentId": "Root",
+			"image": null,
+			"size": {
+				"width": 0,
+				"height": 0
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 0,
+				"y": 0
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 2,
+			"id": "CloudsNear"
+		},
+		{
+			"parentId": "CloudsFar",
+			"image": "CloudFar",
+			"size": {
+				"width": 640,
+				"height": 96
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": -320,
+				"y": 196
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "CloudFar1"
+		},
+		{
+			"parentId": "CloudsFar",
+			"image": "CloudFar",
+			"size": {
+				"width": 640,
+				"height": 96
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 320,
+				"y": 196
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "CloudFar2"
+		},
+		{
+			"parentId": "CloudsNear",
+			"image": "CloudNear",
+			"size": {
+				"width": 640,
+				"height": 160
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": -320,
+				"y": 196
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "CloudNear1"
+		},
+		{
+			"parentId": "CloudsNear",
+			"image": "CloudNear",
+			"size": {
+				"width": 640,
+				"height": 160
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 320,
+				"y": 196
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "CloudNear2"
+		},
+		{
+			"parentId": "CloudsNear",
+			"image": "CloudNear",
+			"size": {
+				"width": 640,
+				"height": 160
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0,
+				"y": 0
+			},
+			"position": {
+				"x": 960,
+				"y": 196
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 0,
+			"id": "CloudNear3"
+		},
+		{
+			"parentId": "Root",
+			"image": "Land",
+			"size": {
+				"width": 640,
+				"height": 256
+			},
+			"anchor": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"pivot": {
+				"x": 0.5,
+				"y": 0
+			},
+			"position": {
+				"x": 0,
+				"y": -8
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"visible": true,
+			"flipX": false,
+			"flipY": false,
+			"priority": 3,
+			"id": "Land"
+		}
+	],
+	"blendMode": "Alpha",
+	"useGroupOpacity": false
+}

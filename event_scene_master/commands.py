@@ -85,7 +85,24 @@ def _asset(kind, description):
     return Parameter("asset", "asset", kinds=(kind,), description=description)
 
 
-_INSTANCE = Parameter("instance", "instance", description="対象のインスタンス。「スプライト追加」（AddSprite）で付けた名前です")
+def _shown(kind, label):
+    """画面に置く命令の項目。"""
+    return (
+        _asset(kind, f"表示する{label}"),
+        Parameter("instance", "newInstance", description="表示するものに付ける名前。後の行で、動かす対象や消す対象として選びます"),
+        _number("x", 0, -9999, 9999, 0, "px", description="横の位置。右が正です"),
+        _number("y", 0, -9999, 9999, 0, "px", description="縦の位置。上が正です"),
+        _number("scale", 1, 0, 100, 3, description="拡大率。1 で元の大きさです"),
+        _number("rotation", 0, -36000, 36000, 1, "度", description="回転する角度"),
+        _number("alpha", 1, 0, 1, 3, description="不透明度。0 で見えなくなります"),
+        Parameter("flip", "bool", False, description="左右を反対にして表示します"),
+        _number("priority", 0, -10000, 10000, 1, description="重なる順。大きいほど手前に表示します"))
+
+
+# 対象のインスタンス。kinds は、使える素材の種別で、空ならどれでもよい
+_ANY_INSTANCE = Parameter("instance", "instance", description="対象のインスタンス。「スプライト追加」（AddSprite）か「パーティクル追加」（AddParticle）で付けた名前です")
+_INSTANCE = replace(_ANY_INSTANCE, kinds=("sprite",), description="対象のインスタンス。「スプライト追加」（AddSprite）で付けた名前です")
+_PARTICLE = replace(_ANY_INSTANCE, kinds=("particle",), description="対象のインスタンス。「パーティクル追加」（AddParticle）で付けた名前です")
 # 続けて動く命令の項目。「待機」が終わりを待つかを、行ごとに決める
 _AWAITED = Parameter("awaited", "bool", True, description="「待機」（WaitAll）で、これが終わるまで待ちます。外すと、終わる前でも先へ進みます")
 _NOT_AWAITED = replace(_AWAITED, default=False)
@@ -100,17 +117,8 @@ COMMANDS = MappingProxyType({command.id: command for command in (
     Command("Jump", "flow", "別のスクリプトへ移ります。元の位置へは戻りません。", (Parameter("script", "script", description="移る先のスクリプト"),)),
     Command("Call", "flow", "別のスクリプトを実行し、終わると次の行へ戻ります。", (Parameter("script", "script", description="呼び出すスクリプト"),)),
     Command("Return", "flow", "Call で呼ばれた位置へ戻ります。"),
-    Command("AddSprite", "sprite", "複合スプライトに名前を付けて表示します。", (
-        _asset("sprite", "表示する複合スプライト"),
-        Parameter("instance", "newInstance", description="表示するものに付ける名前。後の行で、動かす対象や消す対象として選びます"),
-        _number("x", 0, -9999, 9999, 0, "px", description="横の位置。右が正です"),
-        _number("y", 0, -9999, 9999, 0, "px", description="縦の位置。上が正です"),
-        _number("scale", 1, 0, 100, 3, description="拡大率。1 で元の大きさです"),
-        _number("rotation", 0, -36000, 36000, 1, "度", description="回転する角度"),
-        _number("alpha", 1, 0, 1, 3, description="不透明度。0 で見えなくなります"),
-        Parameter("flip", "bool", False, description="左右を反対にして表示します"),
-        _number("priority", 0, -10000, 10000, 1, description="重なる順。大きいほど手前に表示します"))),
-    Command("RemoveSprite", "sprite", "インスタンスを消します。再生中の動きも止まります。", (_INSTANCE,)),
+    Command("AddSprite", "sprite", "複合スプライトに名前を付けて表示します。", _shown("sprite", "複合スプライト")),
+    Command("RemoveSprite", "sprite", "インスタンスを消します。再生中の動きも止まり、残っている粒子も消えます。", (_ANY_INSTANCE,)),
     Command("PlayAnimation", "sprite", "アニメーションを再生します。レイヤーを分けると、同時に再生できます。",
             (_INSTANCE, Parameter("animation", "animation", description="再生するアニメーション。素材が持っているものから選びます"),
              Parameter("loop", "bool", False, description="繰り返し再生します。「待機」（WaitAll）では終わりを待ちません"),
@@ -138,12 +146,21 @@ COMMANDS = MappingProxyType({command.id: command for command in (
     Command("WaitEvent", "sprite", "「ステート再生」（PlayState）の動きが、アニメーションのイベントを通過するまで待ちます。",
             (_INSTANCE, Parameter("event", "animationEvent", description="待つイベント。アニメーションに付けた名前から選びます")), timing="blocking"),
     Command("Tween", "sprite", "位置などを、時間をかけて変えます。", (
-        _INSTANCE, _choice("property", TWEEN_PROPERTIES, "position", "変える項目。選び直すと、開始値と終了値は初期値に戻ります"),
+        _ANY_INSTANCE, _choice("property", TWEEN_PROPERTIES, "position", "変える項目。選び直すと、開始値と終了値は初期値に戻ります"),
         Parameter("from", "tweenValue", None, required=False, description="変わり始めの値"),
         Parameter("to", "tweenValue", None, description="変わり終わりの値"),
         _seconds("duration", 0.5, "変わり終わるまでの時間", always_shown=True),
         Parameter("ease", "choice", "Linear", options=EASES, description="変わり方の速さの変化。In は始まり、Out は終わりが緩やかです"), _AWAITED),
         timing="parallel", length="duration", overlap="replace"),
+    Command("AddParticle", "sprite", "パーティクルに名前を付けて置きます。「パーティクル再生」（PlayParticle）を実行するまで、何も出ません。",
+            _shown("particle", "パーティクル")),
+    Command("PlayParticle", "sprite", "パーティクルの挙動を始めます。前の挙動は粒子を出すのをやめ、出ている粒子は寿命まで残ります。",
+            (_PARTICLE, Parameter("behavior", "behavior", description="始める挙動。素材が持っているものから選びます。繰り返すかは、素材の設定に従います"),
+             replace(_AWAITED, description="「待機」（WaitAll）で、最後の粒子が消えるまで待ちます。繰り返す挙動は待ちません")),
+            timing="parallel", overlap="replace"),
+    Command("StopParticle", "sprite", "粒子を出すのをやめます。出ている粒子は寿命まで残ります。すぐに消すときは「スプライト消去」（RemoveSprite）を使います。",
+            (_PARTICLE, replace(_NOT_AWAITED, description="「待機」（WaitAll）で、残っている粒子がすべて消えるまで待ちます")),
+            timing="parallel", overlap="replace"),
     Command("PlayBgm", "sound", "BGM を繰り返し再生します。前の BGM は止まります。",
             (_asset("bgm", "再生する BGM"), _VOLUME, _seconds("fadeIn", 0, "音量が上がりきるまでの時間")),
             timing="background", overlap="replace"),

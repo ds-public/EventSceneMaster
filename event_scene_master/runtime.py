@@ -87,7 +87,12 @@ class _Commands:
         # 末尾に達したときと同じく、呼び出し元がなければイベントを終える
         self.index = len(self.script["rows"])
 
-    def AddSprite(self, asset, instance, x, y, scale, rotation, alpha, flip, priority):
+    def AddSprite(self, **values):
+        self.show(**values)
+
+    AddParticle = AddSprite
+
+    def show(self, asset, instance, x, y, scale, rotation, alpha, flip, priority):
         if instance in self.sprites:
             raise PlaybackError("duplicate_instance", f"インスタンス「{instance}」は、すでに表示しています")
         pose = {"position": [x, y], "scale": scale, "rotation": rotation, "alpha": alpha, "flip": flip, "priority": priority}
@@ -148,6 +153,18 @@ class _Commands:
         self.begin("tween", channel, duration, awaited=awaited, instance=instance, property=property, ease=ease,
                    start=deepcopy(sprite[property] if begin is None else begin), end=deepcopy(to))
 
+    def PlayParticle(self, instance, behavior, awaited):
+        # 終わる時期は、描く側だけが知っているため、media_finished で終わる
+        loops = self.loops(self.sprite(instance)["asset"], behavior)
+        self.begin("particle", ("particle", instance), None, awaited=awaited and not loops, instance=instance, behavior=behavior)
+
+    def StopParticle(self, instance, awaited):
+        self.sprite(instance)
+        for item in self.operations.values():
+            if item.channel == ("particle", instance):
+                item.awaited = awaited
+                self.emit("particle_stopped", instance=instance)
+
     def PlayBgm(self, asset, volume, fadeIn):
         self.begin("bgm", ("bgm",), None, asset=asset, volume=volume, loop=True, gain=(0 if fadeIn else 1),
                    fade=(self.now, fadeIn, 0, 1) if fadeIn else None)
@@ -187,17 +204,19 @@ class EventRuntime(_Commands):
 
     duration(素材の ID, アニメーション名) は、アニメーションの秒数を返す。
     states(素材の ID) は、アニメーションの切り替え方（StateData）を返す。
+    loops(素材の ID, 挙動の ID) は、パーティクルの挙動が繰り返すかを返す。
     inputs は、ゲームから渡す名前と値。台詞の %名前% に使う。
     """
 
     def __init__(self, scripts, shared, *, emit=lambda event: None, duration=lambda asset, animation: 0.0,
-                 states=lambda asset: StateData(), inputs=None):
+                 states=lambda asset: StateData(), loops=lambda asset, behavior: False, inputs=None):
         self.scripts = {script["scriptId"]: script for script in deepcopy(list(scripts))}
         self.shared = deepcopy(shared)
         self.limits = self.shared["settings"]["executionLimits"]
         self.inputs = dict(inputs or {})
         self.duration = duration
         self.states = states
+        self.loops = loops
         self._sink = emit
         self._checker = Checker(self.scripts.values(), self.shared)
         self.now = 0.0
@@ -291,7 +310,7 @@ class EventRuntime(_Commands):
         return next((item.data for item in self.operations.values() if item.channel == ("bgm",)), None)
 
     def media_finished(self, operation_id):
-        """音声の再生が終わったことを受け取る。"""
+        """音声の再生が終わったこと、最後の粒子が消えたことを受け取る。"""
         if operation_id in self.operations:
             self.stop(self.operations[operation_id])
 
@@ -463,8 +482,15 @@ class EventRuntime(_Commands):
         labels = {item["label"]: 1 for item in rows if item.get("label")}
         for code, _, message in self._checker.row(row, labels):
             raise PlaybackError(code, message)
+        given = values(row)
+        for parameter in COMMANDS[row["command"]].parameters:
+            # 同じ名前を、場面によって別の種別の素材に使うことがあるため、今の素材でも確かめる
+            if parameter.type == "instance" and parameter.kinds:
+                name = given[parameter.name]
+                if self.shared["assets"][self.sprite(name)["asset"]]["kind"] not in parameter.kinds:
+                    raise PlaybackError("instance_kind_mismatch", f"インスタンス「{name}」の素材には、この命令を使えません")
         self.index += 1
-        getattr(self, row["command"])(**values(row))
+        getattr(self, row["command"])(**given)
 
     def _answered(self):
         self.prompt = None

@@ -1,0 +1,30 @@
+{
+	"type": "Animation",
+	"formatVersion": 2,
+	"name": "ひるがえる",
+	"memo": "葉が裏返りながら舞います。",
+	"tracks": [
+		{
+			"elementId": "Leaf",
+			"image": [
+				{
+					"frame": 0,
+					"value": "Leaf1"
+				},
+				{
+					"frame": 14,
+					"value": "Leaf2"
+				},
+				{
+					"frame": 22,
+					"value": "Leaf3"
+				},
+				{
+					"frame": 30,
+					"value": "Leaf2"
+				}
+			]
+		}
+	],
+	"durationFrames": 48
+}

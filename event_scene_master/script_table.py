@@ -17,7 +17,7 @@ HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
 PARTS = Qt.ItemDataRole.UserRole
 MISSING = "（未設定）"
 # 保存データには ID を入れ、画面には素材の制作ツールで付けた名前を示す型
-TITLED = {"animation", "stateGroup", "state", "stateParameter"}
+TITLED = {"animation", "behavior", "stateGroup", "state", "stateParameter"}
 
 
 def summary(row, names, effects, titled=lambda kind, row: {}):

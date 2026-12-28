@@ -88,6 +88,16 @@ class SpriteAsset:
             self._tints[key] = result
         return self._tints[key]
 
+    @staticmethod
+    def placed(pose):
+        """イベントシーンでの、位置、回転、拡大率、左右反転の変換。"""
+        scale = pose.get("scale", 1)
+        outer = QTransform()
+        outer.translate(*pose.get("position", (0, 0)))
+        outer.rotate(pose.get("rotation", 0))
+        outer.scale(-scale if pose.get("flip") else scale, scale)
+        return outer
+
     def draw(self, painter, name, size, pivot, tint):
         """上が正の座標で、基準点を原点に置いて描く。"""
         (width, height), image = size, self._tinted(name, tint)
@@ -109,6 +119,10 @@ class CompositeSprite(SpriteAsset):
     """複合スプライトの姿勢を計算し、描く。"""
 
     TYPE, LABEL = "CompositeSprite", "複合スプライト"
+
+    def motion(self):
+        """インスタンスごとの再生の状態。"""
+        return Motions(self.animations)
 
     def duration(self, name):
         if name not in self.animations:
@@ -140,11 +154,7 @@ class CompositeSprite(SpriteAsset):
     def _outer(self, pose):
         """基本姿勢の基準ルートを position に合わせる変換。アニメーションのルートの移動は残る。"""
         x, y = self._origin()
-        scale = pose.get("scale", 1)
-        outer = QTransform()
-        outer.translate(*pose.get("position", (0, 0)))
-        outer.rotate(pose.get("rotation", 0))
-        outer.scale(-scale if pose.get("flip") else scale, scale)
+        outer = self.placed(pose)
         outer.translate(-x, -y)
         return outer
 

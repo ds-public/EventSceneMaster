@@ -1,0 +1,497 @@
+{
+	"type": "Particle",
+	"formatVersion": 2,
+	"name": "木の葉",
+	"memo": "風に乗って左へ流れる木の葉です。\n舞い続ける（Drift）、突風（Gust）、尾を引く（Trail）の挙動があります。",
+	"elements": [
+		{
+			"id": "Leaf",
+			"image": "Leaf1",
+			"size": {
+				"width": 16,
+				"height": 16
+			},
+			"pivot": {
+				"x": 0.5,
+				"y": 0.5
+			},
+			"rotation": 0,
+			"scale": 1,
+			"color": "#FFFFFFFF",
+			"flipX": false,
+			"flipY": false
+		}
+	],
+	"behaviors": [
+		{
+			"id": "Drift",
+			"name": "舞い続ける",
+			"memo": "画面の全体に、葉が少しずつ降り続けます。\n640×360 の画面の中央に置いて使います。",
+			"duration": 4,
+			"loop": true,
+			"warmupTime": 9,
+			"simulationSpace": "Local",
+			"random": {
+				"mode": "Fixed",
+				"seed": 21
+			},
+			"emitters": [
+				{
+					"id": "Green",
+					"elementId": "Leaf",
+					"blendMode": "Alpha",
+					"emission": {
+						"startTime": 0,
+						"endTime": null,
+						"rate": 2.2,
+						"bursts": []
+					},
+					"offset": {
+						"x": 150,
+						"y": 200
+					},
+					"shape": {
+						"type": "Rectangle",
+						"width": 760,
+						"height": 40
+					},
+					"initial": {
+						"lifetime": {
+							"min": 7,
+							"max": 10
+						},
+						"directionMode": "Fixed",
+						"direction": 212,
+						"spread": 14,
+						"speed": {
+							"min": 45,
+							"max": 85
+						},
+						"rotation": {
+							"min": 0,
+							"max": 360
+						},
+						"angularVelocity": {
+							"min": -90,
+							"max": 90
+						},
+						"scale": {
+							"min": 0.6,
+							"max": 1
+						},
+						"color": {
+							"min": "#FF5DB548",
+							"max": "#FFD8E05A"
+						}
+					},
+					"forces": {
+						"gravity": {
+							"x": 0,
+							"y": 0
+						},
+						"drag": {
+							"min": 0,
+							"max": 0
+						},
+						"radialAcceleration": {
+							"min": 0,
+							"max": 0
+						},
+						"tangentialAcceleration": {
+							"min": 0,
+							"max": 0
+						}
+					},
+					"orientation": "Free",
+					"scaleOverLife": [],
+					"colorOverLife": [
+						{
+							"time": 0.88,
+							"value": "#FFFFFFFF"
+						},
+						{
+							"time": 1,
+							"value": "#00FFFFFF"
+						}
+					],
+					"animation": {
+						"name": "Flutter",
+						"mode": "Loop",
+						"speed": 1,
+						"randomStart": true
+					}
+				},
+				{
+					"id": "Warm",
+					"elementId": "Leaf",
+					"blendMode": "Alpha",
+					"emission": {
+						"startTime": 0,
+						"endTime": null,
+						"rate": 1.2,
+						"bursts": []
+					},
+					"offset": {
+						"x": 150,
+						"y": 200
+					},
+					"shape": {
+						"type": "Rectangle",
+						"width": 760,
+						"height": 40
+					},
+					"initial": {
+						"lifetime": {
+							"min": 7,
+							"max": 10
+						},
+						"directionMode": "Fixed",
+						"direction": 212,
+						"spread": 14,
+						"speed": {
+							"min": 45,
+							"max": 85
+						},
+						"rotation": {
+							"min": 0,
+							"max": 360
+						},
+						"angularVelocity": {
+							"min": -90,
+							"max": 90
+						},
+						"scale": {
+							"min": 0.6,
+							"max": 1
+						},
+						"color": {
+							"min": "#FFF0A03C",
+							"max": "#FFFFD75A"
+						}
+					},
+					"forces": {
+						"gravity": {
+							"x": 0,
+							"y": 0
+						},
+						"drag": {
+							"min": 0,
+							"max": 0
+						},
+						"radialAcceleration": {
+							"min": 0,
+							"max": 0
+						},
+						"tangentialAcceleration": {
+							"min": 0,
+							"max": 0
+						}
+					},
+					"orientation": "Free",
+					"scaleOverLife": [],
+					"colorOverLife": [
+						{
+							"time": 0.88,
+							"value": "#FFFFFFFF"
+						},
+						{
+							"time": 1,
+							"value": "#00FFFFFF"
+						}
+					],
+					"animation": {
+						"name": "Flutter",
+						"mode": "Loop",
+						"speed": 1,
+						"randomStart": true
+					}
+				}
+			]
+		},
+		{
+			"id": "Gust",
+			"name": "突風",
+			"memo": "強い風で、右から左へ一度だけ吹き抜けます。\n640×360 の画面の中央に置いて使います。",
+			"duration": 1.2,
+			"loop": false,
+			"warmupTime": 0,
+			"simulationSpace": "Local",
+			"random": {
+				"mode": "Time",
+				"seed": 0
+			},
+			"emitters": [
+				{
+					"id": "Green",
+					"elementId": "Leaf",
+					"blendMode": "Alpha",
+					"emission": {
+						"startTime": 0,
+						"endTime": 1.2,
+						"rate": 34,
+						"bursts": []
+					},
+					"offset": {
+						"x": 380,
+						"y": 20
+					},
+					"shape": {
+						"type": "Rectangle",
+						"width": 60,
+						"height": 300
+					},
+					"initial": {
+						"lifetime": {
+							"min": 2,
+							"max": 3
+						},
+						"directionMode": "Fixed",
+						"direction": 186,
+						"spread": 10,
+						"speed": {
+							"min": 330,
+							"max": 520
+						},
+						"rotation": {
+							"min": 0,
+							"max": 360
+						},
+						"angularVelocity": {
+							"min": -360,
+							"max": 360
+						},
+						"scale": {
+							"min": 0.6,
+							"max": 1.1
+						},
+						"color": {
+							"min": "#FF5DB548",
+							"max": "#FFD8E05A"
+						}
+					},
+					"forces": {
+						"gravity": {
+							"x": 0,
+							"y": -20
+						},
+						"drag": {
+							"min": 0.1,
+							"max": 0.1
+						},
+						"radialAcceleration": {
+							"min": 0,
+							"max": 0
+						},
+						"tangentialAcceleration": {
+							"min": 0,
+							"max": 0
+						}
+					},
+					"orientation": "Free",
+					"scaleOverLife": [],
+					"colorOverLife": [
+						{
+							"time": 0.88,
+							"value": "#FFFFFFFF"
+						},
+						{
+							"time": 1,
+							"value": "#00FFFFFF"
+						}
+					],
+					"animation": {
+						"name": "Flutter",
+						"mode": "Loop",
+						"speed": 1,
+						"randomStart": true
+					}
+				},
+				{
+					"id": "Warm",
+					"elementId": "Leaf",
+					"blendMode": "Alpha",
+					"emission": {
+						"startTime": 0,
+						"endTime": 1.2,
+						"rate": 16,
+						"bursts": []
+					},
+					"offset": {
+						"x": 380,
+						"y": 20
+					},
+					"shape": {
+						"type": "Rectangle",
+						"width": 60,
+						"height": 300
+					},
+					"initial": {
+						"lifetime": {
+							"min": 2,
+							"max": 3
+						},
+						"directionMode": "Fixed",
+						"direction": 186,
+						"spread": 10,
+						"speed": {
+							"min": 330,
+							"max": 520
+						},
+						"rotation": {
+							"min": 0,
+							"max": 360
+						},
+						"angularVelocity": {
+							"min": -360,
+							"max": 360
+						},
+						"scale": {
+							"min": 0.6,
+							"max": 1.1
+						},
+						"color": {
+							"min": "#FFF0A03C",
+							"max": "#FFFFD75A"
+						}
+					},
+					"forces": {
+						"gravity": {
+							"x": 0,
+							"y": -20
+						},
+						"drag": {
+							"min": 0.1,
+							"max": 0.1
+						},
+						"radialAcceleration": {
+							"min": 0,
+							"max": 0
+						},
+						"tangentialAcceleration": {
+							"min": 0,
+							"max": 0
+						}
+					},
+					"orientation": "Free",
+					"scaleOverLife": [],
+					"colorOverLife": [
+						{
+							"time": 0.88,
+							"value": "#FFFFFFFF"
+						},
+						{
+							"time": 1,
+							"value": "#00FFFFFF"
+						}
+					],
+					"animation": {
+						"name": "Flutter",
+						"mode": "Loop",
+						"speed": 1,
+						"randomStart": true
+					}
+				}
+			]
+		},
+		{
+			"id": "Trail",
+			"name": "尾を引く",
+			"memo": "動かすと、通った跡に葉が残ります（World）。",
+			"duration": 1,
+			"loop": true,
+			"warmupTime": 0,
+			"simulationSpace": "World",
+			"random": {
+				"mode": "Fixed",
+				"seed": 4
+			},
+			"emitters": [
+				{
+					"id": "Green",
+					"elementId": "Leaf",
+					"blendMode": "Alpha",
+					"emission": {
+						"startTime": 0,
+						"endTime": null,
+						"rate": 26,
+						"bursts": []
+					},
+					"offset": {
+						"x": 0,
+						"y": 0
+					},
+					"shape": {
+						"type": "Circle",
+						"innerRadius": 0,
+						"radius": 8
+					},
+					"initial": {
+						"lifetime": {
+							"min": 0.8,
+							"max": 1.5
+						},
+						"directionMode": "Fixed",
+						"direction": 90,
+						"spread": 180,
+						"speed": {
+							"min": 8,
+							"max": 34
+						},
+						"rotation": {
+							"min": 0,
+							"max": 360
+						},
+						"angularVelocity": {
+							"min": -180,
+							"max": 180
+						},
+						"scale": {
+							"min": 0.6,
+							"max": 1
+						},
+						"color": {
+							"min": "#FF5DB548",
+							"max": "#FFD8E05A"
+						}
+					},
+					"forces": {
+						"gravity": {
+							"x": 0,
+							"y": -45
+						},
+						"drag": {
+							"min": 0.5,
+							"max": 0.5
+						},
+						"radialAcceleration": {
+							"min": 0,
+							"max": 0
+						},
+						"tangentialAcceleration": {
+							"min": 0,
+							"max": 0
+						}
+					},
+					"orientation": "Free",
+					"scaleOverLife": [],
+					"colorOverLife": [
+						{
+							"time": 0.6,
+							"value": "#FFFFFFFF"
+						},
+						{
+							"time": 1,
+							"value": "#00FFFFFF"
+						}
+					],
+					"animation": {
+						"name": "Flutter",
+						"mode": "Loop",
+						"speed": 1,
+						"randomStart": true
+					}
+				}
+			]
+		}
+	]
+}

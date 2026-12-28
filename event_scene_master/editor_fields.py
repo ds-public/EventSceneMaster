@@ -207,7 +207,7 @@ class RowForm(QWidget):
         return combo(self.choices(parameter.type, parameter, self.row), current,
                      lambda item: self._send(parameter.name, item, True))
 
-    _asset = _animation = _instance = _label = _script = _effect = _state = _animationEvent = _reference
+    _asset = _animation = _behavior = _instance = _label = _script = _effect = _state = _animationEvent = _reference
 
     def _parent(self, parameter, current, dependent, initial):
         """選び直すと、型が dependent の値を決め直す選択欄。initial は、新しい行から初めの値を返す関数。"""

@@ -1,0 +1,255 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "確認: 画面演出",
+	"rows": [
+		{
+			"label": "",
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年",
+				"y": 180
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "全体が一様：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "中央から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "外側から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "close",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "close",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "左から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_left",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_left",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "右から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_right",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_right",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "上から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_top",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_top",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "下から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_bottom",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_bottom",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "dusk",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "半透明の色で隠したまま"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "dusk",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		}
+	]
+}

@@ -27,7 +27,7 @@ from .preview import PreviewWindow, show_in_work_area
 from .preview_audio import QtAudio
 from .project_file import read_project
 from .qt_dialogs import FileDialog
-from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, Checker, check_row, first_script, script_role
+from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, Checker, added_instance, check_row, first_script, script_role
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore
@@ -477,7 +477,7 @@ class EditorWindow(QWidget):
         if assets_changed:
             self.library = AssetLibrary(self.store.root, document.shared)
         self.checker = Checker((entry["script"] for entry in document.scripts), document.shared,
-                               self.library.animations, self.library.states)
+                               self.library.animations, self.library.states, self.library.behaviors)
         self._problems = self.checker.problems()
         self._show_scripts()
         if assets_changed:
@@ -602,10 +602,10 @@ class EditorWindow(QWidget):
                 names = list(dict.fromkeys(item["label"] for item in self.rows if item.get("label")))
             case "instance":
                 # 同じスクリプトで追加するものを先に示す
-                own = [item["parameters"].get("instance") for item in self.rows if item["command"] == "AddSprite"]
+                own = [added_instance(item) for item in self.rows]
                 names = list(dict.fromkeys([name for name in own if name in self.checker.sources] + sorted(self.checker.sources)))
-                names = [name for name in names if name]
-            case "animation" | "stateGroup" | "state" | "stateParameter":
+                names = [name for name in names if name and self.checker.suits(name, parameter.kinds)]
+            case "animation" | "behavior" | "stateGroup" | "state" | "stateParameter":
                 found = self.checker.candidates(kind, row) or {}
                 first = [("", "最初のステート", "グループで決めた、最初のステートから始めます")] if kind == "state" else []
                 return first + [(name, text, identity(name, found[name])) for name, text in titles(found).items()]
@@ -657,7 +657,8 @@ class EditorWindow(QWidget):
         old = COMMANDS.get(row["command"])
         # 同じ名前と型の値は引き継ぐ
         kept = {name: item for name, item in row["parameters"].items() if (target := new.parameter(name)) and old
-                and (source := old.parameter(name)) and (source.type, source.kinds) == (target.type, target.kinds)}
+                and (source := old.parameter(name)) and source.type == target.type
+                and (not source.kinds or not target.kinds or set(source.kinds) & set(target.kinds))}
         self.document.set_row(self.active_id, index, {**row, "command": command, "parameters": kept})
         self.refresh()
 

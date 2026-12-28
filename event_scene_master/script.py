@@ -201,36 +201,55 @@ def _in_range(item, minimum, maximum, decimals):
     return number(item) and minimum <= item <= maximum and _rounded(item, decimals)
 
 
+def added_instance(row):
+    """行が追加するインスタンスの名前。追加する命令でなければ None。"""
+    for parameter in getattr(COMMANDS.get(row["command"]), "parameters", ()):
+        if parameter.type == "newInstance" and isinstance(name := row["parameters"].get(parameter.name), str):
+            return name
+    return None
+
+
 class Checker:
     """すべてのスクリプトを見渡して、行の問題を調べる。
 
     animations は、素材の ID からアニメーションの {ID: 名前と説明} を返す関数。読めない素材では None を返す。
     states は、素材の ID から、切り替え方のグループとイベント名の一覧を返す関数。読めない素材では None を返す。
+    behaviors は、素材の ID から、パーティクルの挙動の {ID: 名前と説明} を返す関数。読めない素材では None を返す。
     """
 
-    def __init__(self, scripts, shared, animations=lambda asset: None, states=lambda asset: None):
+    def __init__(self, scripts, shared, animations=lambda asset: None, states=lambda asset: None,
+                 behaviors=lambda asset: None):
         self.scripts = list(scripts)
         self.shared = shared
         self.animations = animations
         self.states = states
+        self.behaviors = behaviors
         self.ids = {script["scriptId"] for script in self.scripts}
         self.sources = {}
         for script in self.scripts:
             for row in script["rows"]:
-                if row["command"] == "AddSprite" and isinstance(row["parameters"].get("instance"), str):
-                    self.sources.setdefault(row["parameters"]["instance"], set()).add(row["parameters"].get("asset", ""))
+                if (name := added_instance(row)) is not None:
+                    self.sources.setdefault(name, set()).add(row["parameters"].get("asset", ""))
 
-    def instance_animations(self, name):
-        """インスタンスに使われる素材のアニメーション。1 つも読めなければ None。"""
-        found = [item for asset in self.sources.get(name, ())
-                 if isinstance(asset, str) and (item := self.animations(asset)) is not None]
+    def _merged(self, name, read):
+        """インスタンスに使われる素材ごとの {ID: 名前と説明} を合わせたもの。1 つも読めなければ None。"""
+        sources = self.sources.get(name, ()) if isinstance(name, str) else ()
+        found = [item for asset in sources if isinstance(asset, str) and (item := read(asset)) is not None]
         return {name: about for item in found for name, about in item.items()} if found else None
+
+    def suits(self, name, kinds):
+        """インスタンスを、種別 kinds の素材に限る命令で使えるか。素材が分からなければ真。"""
+        found = {self.shared["assets"][asset]["kind"] for asset in self.sources.get(name, ())
+                 if isinstance(asset, str) and asset in self.shared["assets"]}
+        return not kinds or not found or bool(found & set(kinds))
 
     def candidates(self, kind, row):
         """素材から決まる型の候補 {値: 名前と説明など}。素材を 1 つも読めなければ None。"""
         name = row["parameters"].get("instance", "")
         if kind == "animation":
-            return self.instance_animations(name)
+            return self._merged(name, self.animations)
+        if kind == "behavior":
+            return self._merged(name, self.behaviors)
         sources = self.sources.get(name, ()) if isinstance(name, str) else ()
         found = [item for asset in sources if isinstance(asset, str) and (item := self.states(asset)) is not None]
         if not found:
@@ -321,15 +340,16 @@ class Checker:
         return None if isinstance(item, str) and item in self.ids else ("unknown_script", f"スクリプト「{item}」がありません")
 
     def _instance(self, item, parameter, row, labels):
-        if isinstance(item, str) and item in self.sources:
-            return None
-        return "unknown_instance", f"インスタンス「{item}」を追加する行がありません"
+        if not isinstance(item, str) or item not in self.sources:
+            return "unknown_instance", f"インスタンス「{item}」を追加する行がありません"
+        return None if self.suits(item, parameter.kinds) else (
+            "instance_kind_mismatch", f"インスタンス「{item}」の素材には、この命令を使えません")
 
     def _animation(self, item, parameter, row, labels):
-        names = self.instance_animations(row["parameters"].get("instance", ""))
-        if not isinstance(item, str) or names is not None and item not in names:
-            return "unknown_animation", f"アニメーション「{item}」が素材にありません"
-        return None
+        return self._candidate(item, "animation", row, "unknown_animation", "アニメーション")
+
+    def _behavior(self, item, parameter, row, labels):
+        return self._candidate(item, "behavior", row, "unknown_behavior", "挙動")
 
     def _candidate(self, item, kind, row, code, label):
         names = self.candidates(kind, row)

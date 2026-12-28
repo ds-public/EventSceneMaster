@@ -1,0 +1,43 @@
+{
+	"type": "Animation",
+	"formatVersion": 2,
+	"name": "雲が流れる",
+	"memo": "遠い雲はゆっくり、近い雲は速く、左へ流れます。\nループ再生用です。継ぎ目なくつながります。",
+	"tracks": [
+		{
+			"elementId": "CloudsFar",
+			"position": [
+				{
+					"frame": 0,
+					"x": 0,
+					"y": 0,
+					"ease": "Linear"
+				},
+				{
+					"frame": 3600,
+					"x": -640,
+					"y": 0,
+					"ease": "Linear"
+				}
+			]
+		},
+		{
+			"elementId": "CloudsNear",
+			"position": [
+				{
+					"frame": 0,
+					"x": 0,
+					"y": 0,
+					"ease": "Linear"
+				},
+				{
+					"frame": 3600,
+					"x": -1280,
+					"y": 0,
+					"ease": "Linear"
+				}
+			]
+		}
+	],
+	"durationFrames": 3600
+}
