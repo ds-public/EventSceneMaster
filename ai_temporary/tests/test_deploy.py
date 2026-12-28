@@ -30,7 +30,7 @@ class Deploy(unittest.TestCase):
         return [item["scriptId"] for item in read_deployment(self.output)["scripts"]]
 
     def test_contents(self):
-        self.put("最初: A", {**row("AddSprite", "先頭", asset="actor", instance="a"), "memo": "メモ"},
+        self.put("最初: A", {**row("AddSprite", "先頭", asset="actor", instance="a"), "memo": "メモ", "breaks": ["before"]},
                  row("Tween", instance="a", position={"to": [1, 2]}), row("Call", script="B"))
         self.put("B", row("Return"))
         self.put("途中", row("ShowMessage"))
@@ -43,6 +43,7 @@ class Deploy(unittest.TestCase):
                          ["EventSceneAssets.json", "EventSceneEffects.json", "EventSceneScripts/000_最初_ A/最初_ A.json",
                           "EventSceneScripts/001_B/B.json", "EventSceneSettings.json"])
         rows = json.loads((root / "EventSceneScripts/000_最初_ A/最初_ A.json").read_bytes())["rows"]
+        self.assertFalse(any("breaks" in item for item in rows))
         # 省略した値には既定値を補い、メモと、動かさない項目は書かない
         self.assertEqual(rows[1], {"command": "Tween", "parameters": {
             "instance": "a", "position": {"to": [1, 2]}, "duration": .5, "ease": "Linear", "awaited": True}})

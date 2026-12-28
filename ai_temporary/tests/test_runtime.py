@@ -38,6 +38,50 @@ class Runtime(unittest.TestCase):
         engine.advance(2)
         self.assertEqual(engine.prompt["text"], "終")
 
+    def broken(self, engine, now=0):
+        """止まった場所を、終わりまで順に集める。"""
+        places = []
+        engine.advance(now)
+        while engine.broken is not None:
+            places.append(engine.broken)
+            engine.advance(now + 5)
+            self.assertEqual(engine.broken, places[-1], "続けるまで進まない")
+            self.assertEqual(engine.now, now)
+            engine.resume()
+        return places
+
+    def test_breakpoints(self):
+        rows = script("A", row("Call", script="B"), goto("先"), row("RemoveSprite", instance="ない"), row("WaitAll", "先"), row("Wait", duration=1), row("Return")), \
+            script("B", ADD, row("Return"))
+        cases = (({("A", 0, "before"), ("A", 0, "after")}, [("A", 0, "before"), ("A", 0, "after")]),
+                 # Call の直後は、呼んだ先から戻ったとき。直後と次の直前が重なれば 1 回だけ
+                 ({("B", 0, "after"), ("B", 1, "before"), ("B", 1, "after"), ("A", 0, "after"), ("A", 1, "before")},
+                  [("B", 0, "after"), ("B", 1, "after"), ("A", 0, "after")]),
+                 ({("A", 1, "after"), ("A", 2, "before"), ("A", 4, "after")}, [("A", 1, "after")]))
+        for breaks, expected in cases:
+            with self.subTest(expected):
+                engine, _ = runner(*rows)
+                engine.breaks = breaks
+                self.assertEqual(self.broken(engine), expected)
+                if ("A", 4, "after") in breaks:
+                    engine.advance(.9)
+                    self.assertIsNone(engine.broken)
+                    self.assertEqual(self.broken(engine, 1), [("A", 4, "after")])
+                else:
+                    engine.advance(1)
+                self.assertEqual(engine.result.status, "completed")
+
+    def test_breakpoint_in_a_loop_never_reaches_the_limit(self):
+        engine, _ = runner(script("A", row("WaitAll", "頭"), goto("頭")), data=shared(settings={
+            "viewportPivot": {"x": 0, "y": 0}, "executionLimits": {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 5, "maxCallDepth": 4}}))
+        engine.breaks = {("A", 0, "before")}
+        engine.advance(0)
+        for _ in range(20):
+            self.assertEqual(engine.broken, ("A", 0, "before"))
+            engine.resume()
+        engine.cancel()
+        self.assertIsNone(engine.broken)
+
     def test_same_property_is_replaced_from_the_current_value(self):
         engine, _ = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 0]}, duration=1), row("Wait", duration=.5),
                                   row("Tween", instance="a", position={"to": [0, 0]}, duration=1), row("WaitAll")))

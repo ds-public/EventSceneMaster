@@ -42,6 +42,7 @@ def _documents(snapshot: dict) -> dict[str, dict]:
         script = deepcopy(entry["script"])
         for row in script["rows"]:
             row.pop("memo", None)
+            row.pop("breaks", None)
             # ゲームが命令の既定値を知らなくても読めるように補う
             row["parameters"] = {name: item for name, item in values(row).items() if item is not None}
             if not row.get("label"):

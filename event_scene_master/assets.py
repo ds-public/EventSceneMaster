@@ -161,11 +161,11 @@ class AssetLibrary:
         return self._states[asset_id]
 
     def behaviors(self, asset_id: str) -> dict | None:
-        """パーティクルの挙動の {ID: 名前と説明}。読めなければ None。"""
+        """パーティクルの挙動の {ID: 名前、説明、繰り返すか}。読めなければ None。"""
         if asset_id not in self._behaviors:
             try:
                 data = _read(self.file(asset_id))
-                found = {item["id"]: described(item) for item in data.get("behaviors", [])}
+                found = {item["id"]: {**described(item), "loop": item.get("loop") is True} for item in data.get("behaviors", [])}
             except (AssetError, OSError, KeyError, TypeError, AttributeError):
                 found = None
             self._behaviors[asset_id] = found

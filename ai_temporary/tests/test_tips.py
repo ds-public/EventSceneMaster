@@ -150,7 +150,7 @@ class TipsTest(unittest.TestCase):
 
     def test_menus(self):
         bar = self.editor.menu_bar
-        bar.hovered.emit(bar.actions()[1])
+        bar.hovered.emit(next(action for action in bar.actions() if action.text() == "表示"))
         self.assertEqual(shown(self.editor), "画面の配色と、説明の表示")
         menu = bar.actions()[0].menu()
         self.assertIn("プロジェクトを保存", [action.text() for action in menu.actions()])

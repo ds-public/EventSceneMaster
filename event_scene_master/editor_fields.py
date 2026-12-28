@@ -127,6 +127,10 @@ class _TweenField(QWidget):
         if not isinstance(items, list) or len(items) != (2 if pair else 1) or not all(type(part) in (int, float) for part in items):
             items = default if pair else [default]
         boxes = [number(part, low, high, decimals, unit, self._edited) for part in items]
+        if pair:
+            # 2 つ並べても、入力欄の幅に収める
+            for box in boxes:
+                box.setMinimumWidth(72)
         return (_pair(QLabel("横"), boxes[0], QLabel("縦"), boxes[1]) if pair else boxes[0]), boxes
 
     def value(self):
@@ -176,15 +180,17 @@ class RowForm(QWidget):
     """1 行分の入力欄。値を変えるたびに changed({項目: 値}, 入力欄を作り直すか) を送る。
 
     folds は、折りたためる項目の開閉の記録で、行を選び直しても使い回す。
+    repeats(行) は、使う素材が終わらずに繰り返すかを返す。
     choices(型, パラメータ, 行) は、選択式の型の候補を [(値, 表示)] か [(値, 表示, 説明)] で返す。
     """
 
     changed = Signal(dict, bool)
     replace_requested = Signal()
 
-    def __init__(self, row, names, choices, folds=None, parent=None):
+    def __init__(self, row, names, choices, folds=None, repeats=lambda row: False, parent=None):
         super().__init__(parent)
         self.row, self.names, self.choices = row, names, choices
+        self.repeats = repeats
         self.controls, self.folds = {}, {} if folds is None else folds
         layout = QVBoxLayout(self)
         command = COMMANDS.get(row["command"])
@@ -245,13 +251,14 @@ class RowForm(QWidget):
 
     def _show_timing(self):
         """今の入力値での動き方を示し、「待機」で待つかを選べない間は、その欄を使えなくする。"""
-        kind = timing_of(self.row)
+        repeats = self.repeats(self.row)
+        kind = timing_of(self.row, repeats)
         self.timing_icon.setPixmap(timing_icon(kind).pixmap(20, 20))
         self.timing_text.setText(TIMINGS[kind][0])
         for label in (self.timing_icon, self.timing_text):
             put(label, timing_tip(kind))
         if box := self.controls.get("awaited"):
-            box.setEnabled(can_be_awaited(self.row))
+            box.setEnabled(can_be_awaited(self.row, repeats))
             box.setProperty("tipsReason", "終わらずに繰り返すものと、時間が 0 のものは、待つかどうかを選べません")
 
     def show_problems(self, problems):

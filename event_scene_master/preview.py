@@ -18,7 +18,7 @@ from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_debug import DebugPanel
 from .runtime import EventRuntime, PlaybackError
-from .script import effect_values, rgba
+from .script import BREAKS, breakpoints, effect_values, rgba
 from .text_conversion import Names
 from .theme import application, restore_theme
 from .tips import put, put_borders, put_choice, restore_tips
@@ -502,6 +502,8 @@ class PreviewWindow(QWidget):
     pause_changed = Signal(bool)
     # 編集画面で開いてほしい、実行中の場所（スクリプトの ID、行）
     locate_requested = Signal(str, int)
+    # ブレークポイントで止まった場所（スクリプトの ID、行）
+    broke = Signal(str, int)
 
     def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic, parent=None, zoom=0):
         super().__init__(parent, Qt.WindowType.Window)
@@ -515,6 +517,8 @@ class PreviewWindow(QWidget):
         self._decoded = {}
         self._assets = {}
         self._issues = []
+        # 編集画面から受け取ったブレークポイント。なければ、再生する内容のものを使う
+        self._breaks = None
         # 再生したスクリプトの一覧。編集画面が、実行中の行を探すために使う
         self.playing = ()
         self.audio = audio_factory(self)
@@ -555,7 +559,7 @@ class PreviewWindow(QWidget):
         self.values.changed.connect(self.values_changed)
         self.debug = DebugPanel()
         self.debug.picked.connect(self._pick)
-        self.debug.locate_requested.connect(lambda: self.locate_requested.emit(*self.engine.current[:2]))
+        self.debug.locate_requested.connect(lambda: self.locate_requested.emit(*self._place()[:2]))
         side = QSplitter(Qt.Orientation.Vertical)
         side.addWidget(self.debug)
         side.addWidget(self.values)
@@ -611,10 +615,19 @@ class PreviewWindow(QWidget):
         self.next_button.setEnabled(prompt is not None and prompt["choices"] is None and not self.paused)
         attached = self.parent() is not None
         self.debug.locate.setProperty("tipsReason", "一時停止すると使えます" if attached else "編集画面から開いたときだけ使えます")
-        self.debug.locate.setEnabled(attached and self.paused and self.engine.current is not None)
+        self.debug.locate.setEnabled(attached and self.paused and self._place()[1] is not None)
+
+    def _place(self):
+        """今の行（スクリプトの ID、行、命令）。最後に始めた行か、ブレークポイントで止まった行。"""
+        if not self.running:
+            return "", None, ""
+        if self.engine.broken is not None:
+            script, row, _ = self.engine.broken
+            return script, row, self.engine.scripts[script]["rows"][row]["command"]
+        return self.engine.current or ("", None, "")
 
     def _show_debug(self):
-        script, row, command = self.engine.current or ("", None, "") if self.running else ("", None, "")
+        script, row, command = self._place()
         bgm, text = self.engine.bgm if self.running else None, ""
         if bgm is not None:
             text = f"{bgm['asset']}（音量 {round(bgm['volume'] * bgm['gain'] * 100)}%{'、フェード中' if bgm['fade'] else ''}）"
@@ -646,6 +659,14 @@ class PreviewWindow(QWidget):
         self._show_progress()
         self._show_controls()
         self.pause_changed.emit(on)
+        if not on and self.running and self.engine.broken is not None:
+            self._advanced(self.engine.resume())
+
+    def set_breaks(self, breaks):
+        """ブレークポイントを変える。再生中でも、次に達したときから使う。"""
+        self._breaks = set(breaks)
+        if self.engine is not None:
+            self.engine.breaks = self._breaks
 
     def _pick(self, name):
         """選んだインスタンスを囲む。動いていれば、先に一時停止する。"""
@@ -688,12 +709,13 @@ class PreviewWindow(QWidget):
                                    states=lambda asset: self._sprite(asset).states(),
                                    loops=lambda asset, behavior: self._sprite(asset).behavior(behavior)["loop"],
                                    inputs=self.values.values() if inputs is None else inputs)
+        self.engine.breaks = breakpoints(entry["script"] for entry in snapshot["scripts"]) if self._breaks is None else self._breaks
         self._first = script_id or self.scripts.currentData()
         self.engine.start(self._first, *self.canvas.virtual_size)
         self._started = self.clock()
         self._automatic = automatic
         result = self.frame(0)
-        if result is None and automatic:
+        if result is None and automatic and not self.paused:
             self.timer.start()
         self.canvas.setFocus()
         return result
@@ -708,7 +730,11 @@ class PreviewWindow(QWidget):
         for _, motion in self._emissions():
             for operation in motion.finished(now):
                 self.engine.media_finished(operation)
-        result = self.engine.advance(now)
+        return self._advanced(self.engine.advance(now))
+
+    def _advanced(self, result):
+        """実行を進めた後の表示を直す。"""
+        now, broken = self.canvas.now, self.engine.broken
         for name, motion in self._emissions():
             motion.follow(now, self.canvas.sprites[name][1])
         self.canvas.update()
@@ -716,8 +742,12 @@ class PreviewWindow(QWidget):
             self.timer.stop()
             self.pause(False)
             self._show_result(result)
+        elif broken is not None:
+            self.pause()
         self._show_debug()
         self._show_controls()
+        if broken is not None:
+            self.broke.emit(*broken[:2])
         return result
 
     def _emissions(self):
@@ -725,7 +755,11 @@ class PreviewWindow(QWidget):
         return [item for item in self.canvas.motions.items() if isinstance(item[1], Emissions)]
 
     def _show_progress(self, note=""):
-        self._show(("一時停止中" if self.paused else "再生中") + (f"　{note}" if note else ""))
+        text = "一時停止中" if self.paused else "再生中"
+        if self.paused and self.engine.broken is not None:
+            script, row, command = self._place()
+            text += f"　「{script}」の {row + 1} 行目（{self.names.command(command)}）の{BREAKS[self.engine.broken[2]]}"
+        self._show(text + (f"　{note}" if note else ""))
 
     def _show(self, text):
         self.result_text.setText("\n".join([text, *self._issues]))

@@ -410,6 +410,93 @@ class Editor(unittest.TestCase):
             choose(0, -1, "別の命令")
         self.assertEqual((self.commands()[0], table.chosen()), ("Wait", [4, 5]))
 
+    def test_breakpoint_menu(self):
+        self.fill_rows()
+        editor = self.editor
+
+        def items(index):
+            return {action.text(): (action.isEnabled(), run) for action, run in editor.row_menu(index, -1)[1].items() if "ブレークポイント" in action.text()}
+        self.assertEqual(list(items(2)), ["直前にブレークポイントを追加", "直後にブレークポイントを追加"])
+        items(2)["直後にブレークポイントを追加"][1]()
+        self.assertEqual((self.rows[2]["breaks"], editor.table.chosen()), (["after"], [0]))
+        self.assertEqual(list(items(2)), ["直前にブレークポイントを追加", "直後のブレークポイントを削除"])
+        model = editor.table.script
+        self.assertIn("直後", model.data(model.index(2, LABEL), Qt.ItemDataRole.ToolTipRole))
+        editor.copy_rows([2])
+        editor.paste_rows(0)
+        self.assertNotIn("breaks", self.rows[0], "写しには付けない")
+        with patch("event_scene_master.editor.MAX_BREAKS", 1):
+            found = items(3)
+            self.assertEqual([usable for usable, _ in found.values()], [False, True], "上限では、削除だけができる")
+        found["直後のブレークポイントを削除"][1]()
+        self.assertNotIn("breaks", self.rows[3])
+        self.assertFalse(any(usable for usable, _ in items(-1).values()))
+
+    def test_preview_stops_at_breakpoints_changed_while_playing(self):
+        editor = self.editor
+        editor.document.set_rows("opening", [row("ShowMessage", text=text) for text in "一二三"])
+        editor.set_break(0, "before", True)
+        editor.preview()
+        preview, table = editor._preview, editor.table.script
+        preview.play("opening", automatic=False)
+        self.app.processEvents()
+        self.assertTrue(preview.paused)
+        self.assertIn("1 行目（メッセージ表示）の直前" if editor.names.command("ShowMessage") == "メッセージ表示" else "1 行目（ShowMessage）の直前", preview.result_text.text())
+        self.assertEqual((table.running, preview.canvas.message), (0, None))
+        # 再生を始めた後に、行と印を変える
+        editor.document.insert_rows("opening", 0, [row("WaitAll")])
+        editor.set_break(1, "before", False)
+        editor.set_break(2, "after", True)
+        self.assertEqual(table.running, 1)
+        preview.pause(False)
+        self.app.processEvents()
+        self.assertEqual((preview.paused, preview.canvas.message, table.running), (False, "一", None))
+        for _ in range(2):
+            preview.canvas.reveal_message()
+            preview.acknowledge()
+        self.app.processEvents()
+        self.assertEqual((preview.paused, preview.engine.broken, table.running), (True, ("opening", 1, "after"), 2))
+        preview.stop()
+        self.assertFalse(preview.paused)
+        # 始めからの再生でも、今の印を使う
+        preview.play("opening", automatic=False)
+        self.assertFalse(preview.paused)
+
+    def test_edit_menu_and_duplicate(self):
+        self.fill_rows()
+        editor, table = self.editor, self.editor.table
+        menu = next(action.menu() for action in editor.menu_bar.actions() if action.text() == "編集")
+
+        def usable():
+            menu.aboutToShow.emit()
+            return {action.text().split("\t")[0] for action in menu.actions() if action.isEnabled() and not action.isSeparator()}
+        QApplication.clipboard().setText("関係のない文")
+        self.assertEqual(usable(), {"コピー", "切り取り", "複製", "削除"})
+        editor.set_break(1, "before", True)
+        table.choose([0, 1])
+        editor.edit_actions["複製"].trigger()
+        self.assertEqual((self.commands()[:5], table.chosen()), (["Wait", "WaitAll", "Wait", "WaitAll", "Return"], [2, 3]))
+        self.assertNotIn("breaks", self.rows[3])
+        self.assertEqual(QApplication.clipboard().text(), "関係のない文")
+        editor.activateWindow()
+        table.setFocus()
+        QTest.qWait(30)
+        table.choose([4])
+        QTest.keyClick(table, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual((self.commands()[4:6], table.chosen()), (["Return", "Return"], [5]))
+        for name, count in (("切り取り", 7), ("貼り付け", 8), ("コピー", 8), ("削除", 7)):
+            usable()
+            editor.edit_actions[name].trigger()
+            self.assertEqual(len(self.rows), count, name)
+        # ほかのスクリプトのものも、まとめて外し、1 回で戻せる
+        editor.document.set_break("other", 0, "after", True)
+        self.assertIn("すべてのブレークポイントを削除", usable())
+        editor.clear_action.trigger()
+        self.assertEqual(editor.document.count_breaks(), 0)
+        self.assertNotIn("すべてのブレークポイントを削除", usable())
+        editor.undo()
+        self.assertEqual(editor.document.count_breaks(), 2)
+
     def test_rows_copied_before_the_form_changed(self):
         QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "rows": [row("Tween", instance="a", property="alpha", to=1)]}))
         self.editor.paste_rows()

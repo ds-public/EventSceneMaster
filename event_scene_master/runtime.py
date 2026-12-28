@@ -208,6 +208,7 @@ class EventRuntime(_Commands):
     states(素材の ID) は、アニメーションの切り替え方（StateData）を返す。
     loops(素材の ID, 挙動の ID) は、パーティクルの挙動が繰り返すかを返す。
     inputs は、ゲームから渡す名前と値。台詞の %名前% に使う。
+    breaks は、止まる場所の集合 {(スクリプトの ID, 行, before か after)}。止まると broken に場所が入り、resume まで進まない。
     """
 
     def __init__(self, scripts, shared, *, emit=lambda event: None, duration=lambda asset, animation: 0.0,
@@ -239,6 +240,11 @@ class EventRuntime(_Commands):
         # 最後に始めた行（スクリプトの ID、行、命令）
         self.current = None
         self._size = (0, 0)
+        self.breaks = set()
+        self.broken = None
+        # 終わったばかりの行（スクリプトの ID、行）と、次の行の直前で止まり終えたか
+        self._ended = None
+        self._stopped = False
 
     def emit(self, event, /, **data):
         self._sink({"type": event, "time": self.now, **deepcopy(data)})
@@ -255,7 +261,7 @@ class EventRuntime(_Commands):
 
     def advance(self, now):
         """時刻を進めて、止まる行に達するか、1 フレームの上限まで実行する。"""
-        if self.result is not None:
+        if self.result is not None or self.broken is not None:
             return self.result
         if now < self.now:
             raise ValueError("時刻は戻せません。")
@@ -269,6 +275,21 @@ class EventRuntime(_Commands):
                 item.notices.clear()
             for item in list(self.operations.values()):
                 self._sample(item)
+        except (PlaybackError, StateError) as error:
+            self._fail(error)
+            return self.result
+        return self._run()
+
+    def resume(self):
+        """breaks で止まった場所から、同じ時刻のまま続ける。止まらなかった場合と、進み方は変わらない。"""
+        if self.broken is not None:
+            self.broken = None
+            self._run()
+        return self.result
+
+    def _run(self):
+        """止まる行に達するか、1 フレームの上限まで実行する。"""
+        try:
             for _ in range(self.limits["maxRowsPerFrame"]):
                 if self._blocked is not None:
                     # 続けて実行した行での、パラメータの変更を反映する
@@ -277,7 +298,9 @@ class EventRuntime(_Commands):
                     if self._blocked():
                         break
                     self._blocked = None
-                    self._reached = now if self._passed_at is None else self._passed_at
+                    self._reached = self.now if self._passed_at is None else self._passed_at
+                if self._break():
+                    break
                 self._step()
                 if self.result is not None:
                     break
@@ -468,7 +491,20 @@ class EventRuntime(_Commands):
         if finished:
             self.stop(item)
 
+    def _break(self):
+        """次の行を始める前に、止まる場所かを調べる。前の行の直後と次の行の直前が重なれば、1 回だけ止まる。"""
+        ended, self._ended = self._ended, None
+        places = [(*ended, "after")] if ended else []
+        if not self._stopped and self.index < len(self.script["rows"]):
+            places.append((self.script["scriptId"], self.index, "before"))
+        self.broken = next((place for place in places if place in self.breaks), None)
+        self._stopped = self.broken is not None
+        if self._stopped:
+            self._steps = 0
+        return self._stopped
+
     def _step(self):
+        self._stopped = False
         self._steps += 1
         if self._steps > self.limits["maxRowsWithoutWait"]:
             raise PlaybackError("execution_limit", "止まらずに実行した行が上限を超えました。終わらない繰り返しがないか確かめてください")
@@ -476,6 +512,8 @@ class EventRuntime(_Commands):
         if self.index >= len(rows):
             if self.stack:
                 self.script, self.index = self.stack.pop()
+                # Call は、呼んだ先から戻ったときに終わる
+                self._ended = self.script["scriptId"], self.index - 1
             else:
                 self._finish(RuntimeResult("completed"))
             return
@@ -492,7 +530,10 @@ class EventRuntime(_Commands):
                 if self.shared["assets"][self.sprite(name)["asset"]]["kind"] not in parameter.kinds:
                     raise PlaybackError("instance_kind_mismatch", f"インスタンス「{name}」の素材には、この命令を使えません")
         self.index += 1
+        depth = len(self.stack)
         getattr(self, row["command"])(**given)
+        if len(self.stack) == depth:
+            self._ended = self.current[:2]
 
     def _answered(self):
         self.prompt = None
@@ -510,7 +551,7 @@ class EventRuntime(_Commands):
         for name in list(self.sprites):
             del self.sprites[name]
             self.emit("sprite_removed", instance=name)
-        self.screen = self.prompt = self._blocked = None
+        self.screen = self.prompt = self._blocked = self.broken = None
         self.emit("screen", screen=None)
         self.emit("prompt", prompt=None)
 

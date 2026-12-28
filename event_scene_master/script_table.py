@@ -1,6 +1,6 @@
 """スクリプトの行を並べた表と、命令を選ぶ画面。"""
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QContextMenuEvent, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QStyle,
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from .commands import CATEGORIES, COMMANDS, TIMINGS, timing_of, tween_text, value
+from .script import BREAKS
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
 from .tips import Tips, put
@@ -70,16 +71,17 @@ class ScriptModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows, self.problems, self.names, self.effects, self.titled = [], {}, None, {}, None
+        self.repeats = lambda row: False
         # プレビューで一時停止した行
         self.running = None
 
-    def show(self, rows, problems, names, effects, titled, running=None):
-        """problems は {行: [問題]}、running は赤く示す行。行の数が同じなら、選択を保ったまま描き直す。"""
+    def show(self, rows, problems, names, effects, titled, repeats, running=None):
+        """problems は {行: [問題]}、repeats は使う素材が終わらずに繰り返すかを行から返す関数、running は赤く示す行。行の数が同じなら、選択を保ったまま描き直す。"""
         same = len(rows) == len(self.rows)
         if not same:
             self.beginResetModel()
         self.rows, self.problems, self.names, self.effects, self.titled = rows, problems, names, effects, titled
-        self.running = running
+        self.repeats, self.running = repeats, running
         if not same:
             self.endResetModel()
         elif rows:
@@ -109,6 +111,8 @@ class ScriptModel(QAbstractTableModel):
         row, column = self.rows[index.row()], index.column()
         if role == Qt.ItemDataRole.ToolTipRole:
             notes = ["プレビューで実行中の行（一時停止中）"] if index.row() == self.running else []
+            if column == LABEL:
+                notes += [f"プレビューを、この命令の{BREAKS[side]}で一時停止します" for side in row.get("breaks", ())]
             return "\n".join(notes + [item.message for item in self.problems.get(index.row(), ())]) or None
         if role == PARTS and column == PARAMETERS:
             return self._summary(row)
@@ -117,6 +121,10 @@ class ScriptModel(QAbstractTableModel):
         if column == PARAMETERS:
             return "　".join(f"{label} {text}" for _, label, text in self._summary(row))
         return (row.get("label", ""), self.names.command(row["command"]), "", row.get("memo", ""))[column]
+
+    def timing(self, index):
+        """index 行目の動き方。"""
+        return timing_of(self.rows[index], self.repeats(self.rows[index]))
 
     def _summary(self, row):
         return summary(row, self.names, self.effects, self.titled)
@@ -137,7 +145,7 @@ class ScriptModel(QAbstractTableModel):
 class _Delegate(QStyledItemDelegate):
     """分類の色、動き方のアイコン、問題の背景、終わるまで進まない命令の下の線、入力値の要約を描く。"""
 
-    GAP, SPACE, ICON = 5, 16, 20
+    GAP, SPACE, ICON, BREAK = 5, 16, 20, 12
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -203,15 +211,32 @@ class _Delegate(QStyledItemDelegate):
             option.state &= ~QStyle.StateFlag.State_MouseOver
             if index.column() == COMMAND:
                 option.rect = rect.adjusted(self.ICON + 12, 0, 0, 0)
+            elif index.column() == LABEL and row.get("breaks"):
+                option.rect = rect.adjusted(self.BREAK + 4, 0, 0, 0)
             super().paint(painter, option, index)
         if index.column() == COMMAND:
             painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(tint[command.category] if command else tint["error"]))
             if command is not None:
-                timing_icon(timing_of(row)).paint(painter, self.icon_rect(rect))
+                timing_icon(model.timing(index.row())).paint(painter, self.icon_rect(rect))
         if command is not None and command.timing == "blocking":
             painter.setPen(QPen(QColor(tint["strong"]), 2))
             painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        if index.column() == LABEL:
+            for side in row.get("breaks", ()):
+                self._paint_break(painter, rect, side == "before", QColor(tint["running"]))
         painter.restore()
+
+    def _paint_break(self, painter, rect, above, tint):
+        """ブレークポイント。行の上端か下端の線と、丸に縦の 2 本線。"""
+        size = self.BREAK
+        top = rect.top() if above else rect.bottom() + 1 - size
+        painter.fillRect(rect.left(), rect.top() if above else rect.bottom() - 1, rect.width(), 2, tint)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("white"), 1))
+        painter.setBrush(tint)
+        painter.drawEllipse(QRectF(rect.left() + 2.5, top + .5, size - 1, size - 1))
+        for left in (6, 9):
+            painter.fillRect(QRectF(rect.left() + left, top + 3.5, 1.6, size - 7), QColor("white"))
 
 
 class ScriptTable(QTableView):
@@ -385,7 +410,7 @@ class ScriptTable(QTableView):
             self._end_drag()
         super().mouseMoveEvent(event)
         tips, view, index = Tips.shared(), self.viewport(), self.indexAt(event.position().toPoint())
-        kind = timing_of(self.script.rows[index.row()]) if index.isValid() and index.column() == COMMAND else ""
+        kind = self.script.timing(index.row()) if index.isValid() and index.column() == COMMAND else ""
         rect = self.itemDelegate().icon_rect(self.visualRect(index)) if kind else QRect()
         if event.buttons() or not rect.contains(event.position().toPoint()):
             if tips.target is view:

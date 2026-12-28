@@ -5,6 +5,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 import json
 import math
 from pathlib import PureWindowsPath
@@ -23,7 +24,9 @@ EFFECT_DEFAULTS = {"shape": "rectangle", "gradient": 0}
 # 仮想画面の幅と高さ（ピクセル）の既定と上限
 DEFAULT_RESOLUTION, MAX_RESOLUTION = (640, 360), 8192
 LIMITS = {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 100000, "maxCallDepth": 64}
-_ROW_KEYS = {"command", "parameters", "label", "memo"}
+_ROW_KEYS = {"command", "parameters", "label", "memo", "breaks"}
+# プレビューを一時停止させる印。行の直前と直後。プロジェクト全体で付けられる数の上限
+BREAKS, MAX_BREAKS = {"before": "直前", "after": "直後"}, 64
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,10 @@ def check_row(row, path=""):
         fail("unknown_field", path, "行に使えない項目があります: " + "、".join(sorted(row.keys() - _ROW_KEYS)))
     if any(not isinstance(row.get(key, ""), str) for key in ("label", "memo")):
         fail("invalid_type", path, "label と memo は文字列で指定してください。")
+    marks = row.get("breaks", [])
+    if not isinstance(marks, list) or any(marks.count(side) != 1 or side not in BREAKS for side in marks if isinstance(side, str)) \
+            or not all(isinstance(side, str) for side in marks):
+        fail("invalid_value", path, "breaks（ブレークポイント）は、before と after の配列で指定してください。")
     return row
 
 
@@ -242,7 +249,7 @@ class Checker:
 
     animations は、素材の ID からアニメーションの {ID: 名前と説明} を返す関数。読めない素材では None を返す。
     states は、素材の ID から、切り替え方のグループとイベント名の一覧を返す関数。読めない素材では None を返す。
-    behaviors は、素材の ID から、パーティクルの挙動の {ID: 名前と説明} を返す関数。読めない素材では None を返す。
+    behaviors は、素材の ID から、パーティクルの挙動の {ID: 名前、説明、繰り返すか} を返す関数。読めない素材では None を返す。
     """
 
     def __init__(self, scripts, shared, animations=lambda asset: None, states=lambda asset: None,
@@ -295,6 +302,17 @@ class Checker:
         for item in items:
             result.setdefault(item["id"], {"name": "", "memo": "", **item})
         return result
+
+    def repeats(self, row):
+        """行で始める挙動が、終わらずに繰り返すか。同じ名前のインスタンスの素材が複数あれば、すべてが繰り返すときだけ真。"""
+        name = row["parameters"].get("instance")
+        for parameter in getattr(COMMANDS.get(row["command"]), "parameters", ()):
+            if parameter.type == "behavior" and isinstance(name, str):
+                item = value(row, parameter)
+                found = [items[item] for asset in self.sources.get(name, ()) if isinstance(asset, str) and isinstance(item, str)
+                         and item in (items := self.behaviors(asset) or {})]
+                return bool(found) and all(about.get("loop") for about in found)
+        return False
 
     def problems(self):
         return [item for script in self.scripts for item in self.script(script)]
@@ -428,6 +446,33 @@ class Checker:
             if problem := self._label(part["label"], parameter, row, labels):
                 return problem
         return None
+
+
+# --- ブレークポイント ---
+
+def breakpoints(scripts):
+    """ブレークポイントの集合 {(スクリプトの ID, 行, before か after)}。"""
+    return {(script["scriptId"], index, side) for script in scripts for index, row in enumerate(script["rows"]) for side in row.get("breaks", ())}
+
+
+def matched_rows(rows, played):
+    """{編集中の行: 再生を始めたときの行}。印の違いは無視し、値を変えただけの行は同じ行とみなす。"""
+    def keys(items):
+        return [json.dumps({key: item for key, item in row.items() if key != "breaks"}, sort_keys=True) for row in items]
+    places = {}
+    for kind, first, last, begin, end in SequenceMatcher(None, keys(rows), keys(played), False).get_opcodes():
+        if last - first == end - begin and kind in ("equal", "replace"):
+            places.update(zip(range(first, last), range(begin, end)))
+    return places
+
+
+def moved_breakpoints(played, script):
+    """編集中の script の印を、再生を始めたときの played の行に合わせて返す。後から加えた行の印は除く。"""
+    marks = breakpoints([script])
+    if not marks or script["rows"] is played["rows"]:
+        return marks
+    places = matched_rows(script["rows"], played["rows"])
+    return {(name, places[index], side) for name, index, side in marks if index in places}
 
 
 # --- 参照 ---

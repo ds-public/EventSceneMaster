@@ -209,22 +209,25 @@ def tween_text(name, item):
     return " → ".join(texts) + (f" {unit}" if unit else "")
 
 
-def can_be_awaited(row):
-    """「待機」で待つかどうかを選べる行か。終わらないものと、その場で終わるものは選べない。"""
+def can_be_awaited(row, repeats=False):
+    """「待機」で待つかどうかを選べる行か。終わらないものと、その場で終わるものは選べない。
+
+    repeats は、使う素材が終わらずに繰り返すか（Checker.repeats）。
+    """
     command = COMMANDS[row["command"]]
     found = values(row)
-    return (command.timing == "parallel" and not (command.endless and found[command.endless])
+    return (command.timing == "parallel" and not repeats and not (command.endless and found[command.endless])
             and not (command.length and found[command.length] == 0))
 
 
-def timing_of(row):
-    """行の動き方。TIMINGS のどれかを返す。知らない命令では空とする。"""
+def timing_of(row, repeats=False):
+    """行の動き方。TIMINGS のどれかを返す。知らない命令では空とする。repeats は can_be_awaited と同じ。"""
     command = COMMANDS.get(row["command"])
     if command is None or command.timing != "parallel":
         return command.timing if command else ""
     if command.length and values(row)[command.length] == 0:
         return "instant"
-    return "parallel" if can_be_awaited(row) and values(row)["awaited"] else "background"
+    return "parallel" if can_be_awaited(row, repeats) and values(row)["awaited"] else "background"
 
 
 def describe():

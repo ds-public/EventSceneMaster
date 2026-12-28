@@ -7,7 +7,7 @@ from collections import Counter
 from copy import deepcopy
 from typing import NamedTuple
 
-from .script import check_asset, check_effect, check_shared, fail, new_script, new_shared, references, rename
+from .script import BREAKS, check_asset, check_effect, check_shared, fail, new_script, new_shared, references, rename
 from .storage import new_entry, users
 
 HISTORY = 200
@@ -148,6 +148,23 @@ class Document:
             rename(script, "label", old, label)
         script["rows"][index]["label"] = label
         self.set_rows(script_id, script["rows"])
+
+    def count_breaks(self):
+        """プロジェクト全体の、ブレークポイントの数。"""
+        return sum(len(row.get("breaks", ())) for entry in self.scripts for row in entry["script"]["rows"])
+
+    def set_break(self, script_id, index, side, on):
+        """行の直前（before）か直後（after）に、ブレークポイントを付けるか、外す。"""
+        row = self.rows(script_id)[index]
+        marks = [item for item in BREAKS if (on if item == side else item in row.get("breaks", ()))]
+        rest = {key: item for key, item in row.items() if key != "breaks"}
+        self.set_row(script_id, index, {**rest, "breaks": marks} if marks else rest)
+
+    def clear_breaks(self):
+        """すべてのスクリプトのブレークポイントを、まとめて外す。"""
+        self._set([{**entry, "script": {**entry["script"], "rows": [{key: item for key, item in row.items() if key != "breaks"}
+                                                                    for row in entry["script"]["rows"]]}}
+                   if any("breaks" in row for row in entry["script"]["rows"]) else entry for entry in self.scripts])
 
     def insert_rows(self, script_id, index, rows):
         current = list(self.rows(script_id))

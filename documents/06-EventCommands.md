@@ -21,12 +21,12 @@
 | 動き方 | アイコン | 内容 | 命令 |
 | --- | --- | --- | --- |
 | A `parallel` | 赤。流れた先に壁がある矢印 | 次の行と並行して続く。`WaitAll` が終わりを待つ | `awaited` が真の `Tween`、`PlayAnimation`、`StopAnimation`、`PlayState`、`SetParameter`、`PlayParticle`、`StopParticle`、`ScreenEffect`、`PlaySe`、`StopBgm` |
-| B `background` | 青。途切れながら流れ去る矢印 | 次の行と並行して続く。`WaitAll` は待たない | `PlayBgm`、`awaited` が偽の上の命令、ループする `PlayAnimation` |
+| B `background` | 青。途切れながら流れ去る矢印 | 次の行と並行して続く。`WaitAll` は待たない | `PlayBgm`、`awaited` が偽の上の命令、ループする `PlayAnimation`、繰り返す挙動の `PlayParticle` |
 | C `instant` | 白い四角と稲妻 | その場で終わり、後のフレームに動きが残らない | `AddSprite`、`AddParticle`、`RemoveSprite`、`Goto`、`Jump`、`Call`、`Return`、秒数が 0 の `Tween` と `StopBgm`、`blend` が 0 の `StopAnimation` |
 | D `blocking` | 丸いストップウォッチ | 終わるまで次の行へ進まない | `Wait`、`WaitAll`、`WaitEvent`、`ShowMessage`、`ShowChoices` |
 
-- 種類は入力値から決まり、値を変えるとアイコンも変わる。
-- ループするものと秒数が 0 のものは待つ対象にならないため、`awaited` の入力欄を使えなくする。
+- 種類は入力値から決まり、値を変えるとアイコンも変わる。`PlayParticle` が繰り返すかは、素材の挙動の設定（`loop`）を読んで決める。素材を読めない間は、繰り返さないものとして示す。
+- ループするもの、繰り返す挙動、秒数が 0 のものは待つ対象にならないため、`awaited` の入力欄を使えなくする。
 - 終わる時期が素材で決まる `PlaySe`、`PlayParticle`、`StopParticle` は、再生する側から終わりの通知（`media_finished`）を受け取るまで待つ。
 
 ## 2. 次のビルドの命令（23 種類）

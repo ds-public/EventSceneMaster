@@ -28,7 +28,8 @@ from .preview_audio import QtAudio
 from .project_file import read_project
 from .qt_dialogs import FileDialog
 from .script import (
-    DEFAULT_RESOLUTION, MAX_RESOLUTION, SCRIPT_VERSION, Checker, added_instance, check_script, first_script, script_role,
+    BREAKS, DEFAULT_RESOLUTION, MAX_BREAKS, MAX_RESOLUTION, SCRIPT_VERSION, Checker, added_instance, check_script, first_script,
+    matched_rows, moved_breakpoints, script_role,
 )
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
@@ -53,6 +54,7 @@ MENU_TIPS = {
     "無し": "バックアップを取りません。プロジェクトを開いた直後に、読み込むかも尋ねません",
     **{f"{minutes} 分": f"保存していない変更があれば、{minutes} 分ごとにバックアップを取ります" for minutes in BACKUP_INTERVALS if minutes},
     "閉じる": "この画面を閉じます。保存していない変更があれば、保存するか尋ねます",
+    "編集": "選んでいる行のコピーや削除と、ブレークポイントの一括削除",
     "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
 }
 
@@ -72,6 +74,8 @@ class EditorWindow(QWidget):
         self.locked = self._syncing = self._polling = self._loaded = False
         # 入力欄で、利用者が開閉した項目
         self._folds = {}
+        # プレビューに渡したスクリプトと、印を最後に伝えたときのスクリプト
+        self._played = self._sent = ()
         self._form = self._preview = self._snapshot = self._running = self._preview_place = None
         self.preview_zoom = 0
         self._problems = []
@@ -227,7 +231,7 @@ class EditorWindow(QWidget):
         self.table.rows_dropped.connect(self.drop_rows)
         self.table.menu_requested.connect(self.open_row_menu)
         layout.addWidget(self.table)
-        for _, action, key, *_ in (item for item in items if item):
+        for _, action, key, *_ in (*(item for item in items if item), ("複製", self.duplicate_rows, "Ctrl + D")):
             shortcut = QShortcut(QKeySequence(key.replace(" ", "").replace("↑", "Up").replace("↓", "Down")), self.table)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(action)
@@ -255,6 +259,18 @@ class EditorWindow(QWidget):
             self.backup_actions[minutes] = action
         menu.addSeparator()
         menu.addAction("閉じる", self.close)
+        menu = self.menu_bar.addMenu("編集")
+        # 右クリックのメニューと同じ項目。対象は、選んでいる行
+        self.edit_actions = {}
+        for name, key, run in (("コピー", "Ctrl+C", self.copy_rows), ("貼り付け", "Ctrl+V", self.paste_rows), ("切り取り", "Ctrl+X", self.cut_rows),
+                               ("複製", "Ctrl+D", self.duplicate_rows), ("削除", "Delete", self.remove_rows)):
+            action = menu.addAction(f"{name}\t{key}")
+            action.triggered.connect(lambda _, run=run: run())
+            self.edit_actions[name] = action
+        menu.addSeparator()
+        self.clear_action = menu.addAction("すべてのブレークポイントを削除")
+        self.clear_action.triggered.connect(lambda _: self.clear_breaks())
+        menu.aboutToShow.connect(self._show_edit_menu)
         menu = self.menu_bar.addMenu("表示")
         group = QActionGroup(self)
         self.theme_actions = {}
@@ -466,6 +482,7 @@ class EditorWindow(QWidget):
             self.names = Names()
             status = f"命令の名前を読み込めないため、共通名で表示します: {error}"
         self.refresh()
+        self._show_edit_menu()
         self.status_line.setText(status)
 
     # --- 表示 ---
@@ -496,7 +513,7 @@ class EditorWindow(QWidget):
                 found.setdefault(item.row, []).append(item)
         self._syncing = True
         self.table.script.show(self.rows, found, self.names, document.shared["effects"],
-                               lambda kind, row: titles(self.checker.candidates(kind, row) or {}), self._running_row())
+                               lambda kind, row: titles(self.checker.candidates(kind, row) or {}), self.checker.repeats, self._running_row())
         chosen = chosen or ([0] if self.rows else [])
         if chosen != self.table.chosen():
             self.table.choose(chosen)
@@ -506,6 +523,7 @@ class EditorWindow(QWidget):
         elif self._form is not None:
             self._form.show_problems(found.get(self._form_row, []))
         self._show_state()
+        self._send_breaks()
 
     def _show_state(self):
         document, chosen = self.document, bool(self.table.chosen())
@@ -588,7 +606,7 @@ class EditorWindow(QWidget):
             self.scroll.setWidget(QLabel(text, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True))
             return
         row = self.rows[self._form_row]
-        self._form = RowForm(row, self.names, self._choices, self._folds)
+        self._form = RowForm(row, self.names, self._choices, self._folds, self.checker.repeats)
         self._form.show_problems([item for item in self._problems if item.script == self.active_id and item.row == self._form_row])
         self._form.changed.connect(self._field_changed)
         self._form.replace_requested.connect(self.replace_command)
@@ -699,9 +717,13 @@ class EditorWindow(QWidget):
         if moved != chosen:
             self.refresh(moved)
 
+    def _plain(self, rows):
+        """行の写し。ブレークポイントは付けない。"""
+        return [{key: item for key, item in self.rows[index].items() if key != "breaks"} for index in rows]
+
     def copy_rows(self, rows=None):
         if chosen := self.table.chosen() if rows is None else rows:
-            rows = [self.rows[index] for index in chosen]
+            rows = self._plain(chosen)
             QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "formatVersion": SCRIPT_VERSION, "rows": rows}, ensure_ascii=False, indent="\t"))
             self.status_line.setText(f"{len(rows)} 行をコピーしました")
 
@@ -718,6 +740,11 @@ class EditorWindow(QWidget):
         except (ValueError, KeyError, TypeError):
             return []
 
+    def duplicate_rows(self, rows=None):
+        """同じ内容の行を、対象の行の下に加える。クリップボードは使わない。"""
+        if chosen := self.table.chosen() if rows is None else rows:
+            self._insert(self._plain(chosen), chosen[-1] + 1)
+
     def paste_rows(self, index=None):
         """コピーした行を index の行の前に加える。省くと、選んでいる行の下に加える。"""
         if self.active_id is None:
@@ -727,6 +754,40 @@ class EditorWindow(QWidget):
             self.status_line.setText("貼り付けられる行がありません。行を選んで「コピー」してください")
             return
         self._insert(rows, index)
+
+    @staticmethod
+    def _explain(action, tip, reason=""):
+        """メニューの項目の説明と、使えるか。reason は、使えないときの理由。"""
+        action.setToolTip(f"{tip}\n今は使えません: {reason}" if reason else tip)
+        action.setEnabled(not reason)
+
+    def _row_items(self, rows, copied, off):
+        """右クリックのメニューと「編集」に共通の項目。{表示: (キー, 処理, 説明, 使えない理由)}。off は、行がないときの理由。"""
+        off = "" if rows else off
+        end = rows[-1] + 1 if rows else len(self.rows)
+        return {
+            "コピー": ("Ctrl+C", lambda: self.copy_rows(rows), "行をコピーします", off),
+            "貼り付け": ("Ctrl+V", lambda: self.paste_rows(end), f"コピーした {len(copied)} 行を、{f'{end} 行目の下' if end else '先頭'}に加えます"
+                     if copied else "コピーした行を、対象の行の下に加えます", "" if copied else "行をコピーしていません"),
+            "切り取り": ("Ctrl+X", lambda: self.cut_rows(rows), "行をコピーして消します", off),
+            "複製": ("Ctrl+D", lambda: self.duplicate_rows(rows), "同じ内容の行を、すぐ下に加えます。コピーした内容は変わりません", off),
+            "削除": ("Delete", lambda: self.remove_rows(rows), "行を消します。コピーはしません", off)}
+
+    def _show_edit_menu(self):
+        """「編集」を開くときに、選んでいる行に合わせる。"""
+        items = self._row_items(self.table.chosen(), self._copied(), NOT_CHOSEN)
+        for name, action in self.edit_actions.items():
+            _, _, tip, reason = items[name]
+            self._explain(action, tip, reason if self.active_id is not None else "スクリプトがありません")
+        count = self.document.count_breaks()
+        self._explain(self.clear_action, f"すべてのスクリプトのブレークポイント（{count} か所）を外します" if count else
+                      "すべてのスクリプトのブレークポイントを外します", "" if count else "ブレークポイントがありません")
+
+    def clear_breaks(self):
+        count = self.document.count_breaks()
+        if count:
+            self.document.clear_breaks()
+            self.refresh(form=False)
 
     def row_menu(self, row, boundary):
         """(メニュー, {項目: 処理}, 対象の行)。選んでいる行の上で開けば、選んでいるすべての行を対象とする。
@@ -738,31 +799,45 @@ class EditorWindow(QWidget):
         menu, actions = QMenu(self), {}
 
         def add(text, key, run, tip, reason=""):
-            """reason は、使えないときの理由。"""
             action = menu.addAction(text + (f"\t{key}" if key else ""))
-            action.setToolTip(f"{tip}\n今は使えません: {reason}" if reason else tip)
-            action.setEnabled(not reason)
+            self._explain(action, tip, reason)
             actions[action] = run
         count = f"（{len(rows)} 行）" if len(rows) > 1 else ""
-        off = "" if rows else "ここには行がありません"
-        empty = "" if copied else "行をコピーしていません"
-        end = rows[-1] + 1 if rows else len(self.rows)
-        add("コピー" + count, "Ctrl+C", lambda: self.copy_rows(rows), "行をコピーします", off)
-        add("貼り付け", "Ctrl+V", lambda: self.paste_rows(end), f"コピーした {len(copied)} 行を、{f'{end} 行目の下' if end else '先頭'}に加えます"
-            if copied else "コピーした行を、この行の下に加えます", empty)
-        add("切り取り" + count, "Ctrl+X", lambda: self.cut_rows(rows), "行をコピーして消します", off)
-        add("挿入", "", lambda: self.paste_rows(boundary), "コピーした行を、線で示した境目に加えます",
-            empty or ("" if boundary >= 0 else "行と行の境目の近くで、メニューを開いてください"))
-        add("削除" + count, "Delete", lambda: self.remove_rows(rows), "行を消します。コピーはしません", off)
+        for name, item in self._row_items(rows, copied, "ここには行がありません").items():
+            if name == "削除":
+                add("挿入", "", lambda: self.paste_rows(boundary), "コピーした行を、線で示した境目に加えます",
+                    "行をコピーしていません" if not copied else "" if boundary >= 0 else "行と行の境目の近くで、メニューを開いてください")
+            add(name + (count if name != "貼り付け" else ""), *item)
         menu.addSeparator()
         add(f"別の命令に変更…（{row + 1} 行目）" if count else "別の命令に変更…", "", lambda: self.replace_command(row),
-            "メニューを開いた行の命令を選び直します。同じ項目の値は残します", "" if row >= 0 else off or "ここには行がありません")
+            "メニューを開いた行の命令を選び直します。同じ項目の値は残します", "" if row >= 0 else "ここには行がありません")
+        menu.addSeparator()
+        full = f"ブレークポイントは、プロジェクト全体で {MAX_BREAKS} か所までです" if self.document.count_breaks() >= MAX_BREAKS else ""
+        for side, name in BREAKS.items():
+            on = row < 0 or side not in self.rows[row].get("breaks", ())
+            text = f"{name}{'にブレークポイントを追加' if on else 'のブレークポイントを削除'}" + (f"（{row + 1} 行目）" if count else "")
+            add(text, "", lambda side=side, on=on: self.set_break(row, side, on),
+                f"プレビューを、この命令の{name}で一時停止するようにします" if on else f"この命令の{name}では、止まらないようにします",
+                "ここには行がありません" if row < 0 else full if on else "")
         put_menu(menu, {})
         return menu, actions, rows
 
     @staticmethod
     def _pick_action(menu, place):
         return menu.exec(place)
+
+    def set_break(self, row, side, on):
+        """プレビューを一時停止させる印を、付けるか外す。"""
+        self.document.set_break(self.active_id, row, side, on)
+        self.refresh(form=False)
+
+    def _send_breaks(self):
+        """編集中の印を、開いているプレビューに伝える。"""
+        if self._preview is not None and self._sent is not self.document.scripts:
+            self._sent = self.document.scripts
+            now = {entry["scriptId"]: entry["script"] for entry in self._sent}
+            self._preview.set_breaks(set().union(*(moved_breakpoints(played["script"], now[played["scriptId"]])
+                                                   for played in self._played if played["scriptId"] in now)))
 
     def open_row_menu(self, row, boundary, place):
         if self.active_id is None:
@@ -997,11 +1072,14 @@ class EditorWindow(QWidget):
         self._close_preview()
         snapshot = {**self._snapshot, "scripts": self.document.scripts, "shared": self.document.shared}
         self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names, parent=self, zoom=self.preview_zoom)
+        self._played = self._sent = self.document.scripts
         self._preview.scripts.setCurrentIndex(self._preview.scripts.findData(self.active_id))
         self._preview.failed.connect(self._preview_failed)
         self._preview.values_changed.connect(self._values_changed)
         self._preview.zoom_changed.connect(self._zoom_changed)
         self._preview.locate_requested.connect(self._show_running)
+        # 印で止まったときは、プレビューを手前にしたまま、行だけを示す
+        self._preview.broke.connect(lambda script_id, index: self._show_running(script_id, index, False))
         self._preview.pause_changed.connect(lambda on: on or self._clear_running())
         if self._preview_place is not None:
             # 前に閉じたときの位置と広さで開く
@@ -1031,8 +1109,8 @@ class EditorWindow(QWidget):
     def keep_preview_zoom(self, zoom):
         """次の起動でも同じ表示タイプにする。run_editor で差し替える。"""
 
-    def _show_running(self, script_id, index):
-        """プレビューで一時停止した行を開き、赤く示す。"""
+    def _show_running(self, script_id, index, front=True):
+        """プレビューで一時停止した行を開き、赤く示す。front なら、この画面を手前に出す。"""
         played = next(entry for entry in self._preview.playing if entry["scriptId"] == script_id)["script"]["rows"]
         self._running = script_id, index, played
         found = self._running_row(script_id)
@@ -1040,7 +1118,8 @@ class EditorWindow(QWidget):
             self.status_line.setText(f"「{script_id}」の {index + 1} 行目は、再生を始めた後に変わったため、示せません")
             return
         self.open_script(script_id, found)
-        self.activateWindow()
+        if front:
+            self.activateWindow()
 
     def _running_row(self, script_id=None):
         """赤く示す行の、編集中のスクリプトでの番号。行の追加や移動に合わせる。"""
@@ -1050,10 +1129,10 @@ class EditorWindow(QWidget):
         _, index, before = self._running
         rows = self.document.rows(script_id)
         found = next((number for number, row in enumerate(rows) if row is before[index]), None)
-        if found is None and len(rows) == len(before) and rows[index]["command"] == before[index]["command"] and all(
-                pair[0] == pair[1] for number, pair in enumerate(zip(rows, before)) if number != index):
-            # その行の値だけを変えた
-            found = index
+        if found is None:
+            # 値やブレークポイントだけを変えた
+            found = next((number for number, place in matched_rows(rows, before).items()
+                          if place == index and rows[number]["command"] == before[index]["command"]), None)
         self._running = None if found is None else (script_id, found, rows)
         return found
 

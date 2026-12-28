@@ -77,6 +77,17 @@ class Editing(unittest.TestCase):
         self.assertEqual([item["command"] for item in self.document.rows("A")], ["Goto", "Wait", "ScreenEffect", "AddSprite"])
         self.assertEqual(self.document.move_rows("A", [1, 3], 1), [1, 3], "端を越えない")
 
+    def test_breaks_stay_with_the_row(self):
+        document, before = self.document, self.document.rows("A")[1]
+        document.set_break("A", 1, "after", True)
+        document.set_break("A", 1, "before", True)
+        self.assertEqual((document.rows("A")[1]["breaks"], document.count_breaks()), (["before", "after"], 2))
+        document.drop_rows("A", [1], 0)
+        self.assertEqual(document.rows("A")[0]["breaks"], ["before", "after"])
+        for side in ("before", "after"):
+            document.set_break("A", 0, side, False)
+        self.assertEqual((document.rows("A")[0], document.count_breaks()), (before, 0))
+
     def test_dropping_rows(self):
         """飛び飛びの行も、まとめて入れる。場所が変わらなければ、変更としない。"""
         document, state = self.document, self.document.state

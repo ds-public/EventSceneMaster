@@ -6,7 +6,7 @@ import unittest
 from event_scene_master.commands import COMMANDS, TIMINGS, describe, timing_of
 from event_scene_master.runtime import EventRuntime
 from event_scene_master.script import (
-    Checker, ContractError, check_script, check_shared, new_shared, read_json, rename, rgba, script_role, write_json,
+    Checker, ContractError, check_script, check_shared, moved_breakpoints, new_shared, read_json, rename, rgba, script_role, write_json,
 )
 from event_scene_master.text_conversion import Names, check_names, common_names, default_names
 from runtime_support import goto, row, script, shared
@@ -19,14 +19,15 @@ class Script(unittest.TestCase):
                 Checker([target, *others], data or shared(), animations).script(target)]
 
     def test_round_trip_keeps_everything(self):
-        source = script("A", {**row("ShowMessage", "ラベル", text="文"), "memo": "メモ"}, row("Future", unknown=[1]))
+        source = script("A", {**row("ShowMessage", "ラベル", text="文"), "memo": "メモ", "breaks": ["before", "after"]}, row("Future", unknown=[1]))
         self.assertEqual(check_script(read_json(write_json(source))), source)
 
     def test_broken_forms_are_refused(self):
         good = script("A")
         for wrong in ({**good, "formatVersion": 2}, {**good, "type": "x"}, {**good, "scriptId": " "}, {**good, "rows": {}},
                       {**good, "extra": 1}, script("A", {"command": "Wait"}), script("A", {**row("Wait"), "note": ""}),
-                      script("A", {**row("Wait"), "memo": 1}), []):
+                      script("A", {**row("Wait"), "memo": 1}), script("A", {**row("Wait"), "breaks": ["x"]}),
+                      script("A", {**row("Wait"), "breaks": ["after", "after"]}), script("A", {**row("Wait"), "breaks": [[]]}), []):
             with self.subTest(wrong), self.assertRaises(ContractError):
                 check_script(wrong)
         for text in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 2}}', "NaN", "{", b"\xff"):
@@ -53,6 +54,16 @@ class Script(unittest.TestCase):
         self.assertEqual(self.codes(row("AddSprite", asset="actor", instance="a"), row("Tween", instance="a"), row("Tween", instance="a", alpha={"from": 1}),
                                     row("Tween", instance="a", alpha={"to": 1, "x": 1}), row("Tween", instance="a", alpha={"to": 1, "from": 0}, rotation={"to": 5})),
                          [("required", 1, ""), ("invalid_value", 2, "alpha"), ("invalid_value", 3, "alpha")])
+
+    def test_breakpoints_follow_the_played_rows(self):
+        """再生を始めた後に、行を加え、消し、値を変えても、印は同じ行に付く。"""
+        played = script("A", row("Wait"), row("WaitAll"), row("ShowMessage", text="文"), row("Return"))
+        now = script("A", row("StopBgm"), {**row("Wait"), "breaks": ["after"]}, {**row("ShowMessage", text="直した"), "breaks": ["before"]},
+                     {**row("Return"), "breaks": ["before", "after"]})
+        self.assertEqual(moved_breakpoints(played, now), {("A", 0, "after"), ("A", 3, "before"), ("A", 3, "after")}, "対応の決まらない行は除く")
+        now = script("A", {**row("Wait", duration=5), "breaks": ["after"]}, {**row("StopBgm"), "breaks": ["before"]}, *played["rows"][1:])
+        self.assertEqual(moved_breakpoints(played, played), set())
+        self.assertEqual({index for _, index, _ in moved_breakpoints(played, script("A", {**row("Wait", duration=5), "breaks": ["after"]}, *played["rows"][1:]))}, {0})
 
     def test_old_tweens_are_converted(self):
         """形式版 3 では、1 行で 1 項目だけを動かした。"""
@@ -130,6 +141,7 @@ class Script(unittest.TestCase):
             for name, parameters in rows:
                 with self.subTest(name, **parameters):
                     self.assertEqual(timing_of({"command": name, "parameters": parameters}), kind)
+        self.assertEqual(timing_of({"command": "PlayParticle", "parameters": {}}, True), "background")
         for command in COMMANDS.values():
             self.assertIn(command.timing, TIMINGS)
             self.assertEqual(command.parameter("awaited") is not None, command.timing == "parallel", command.id)

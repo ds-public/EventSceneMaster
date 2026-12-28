@@ -1,5 +1,6 @@
 """イベントシーンでのパーティクルの命令、検証、描画。"""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from event_scene_master.commands import TIMINGS
 from event_scene_master.editor import EditorWindow
 from event_scene_master.particles import Emissions, ParticleEffect
 from event_scene_master.preview import PreviewWindow
@@ -196,6 +198,27 @@ class Playing(unittest.TestCase):
         window.refresh([2])
         self.assertEqual(window._form.controls["behavior"].currentText(), "飛び散る")
         self.assertFalse(window._problems)
+
+    def test_editor_disables_waiting_for_repeating_behaviors(self):
+        """繰り返す挙動を選ぶと、「待機」で待つ欄を使えなくし、動き方の表示も変える。"""
+        store = self.window(behavior("B"), ADD, row("PlayParticle", instance="p", behavior="B"), row("StopParticle", instance="p", awaited=True)).store
+        path = self.root / "Sprites/Spark/Spark.json"
+        source = json.loads(path.read_text(encoding="utf-8"))
+        source["behaviors"].append({**source["behaviors"][0], "id": "Loop", "loop": True})
+        path.write_text(json.dumps(source), encoding="utf-8")
+        window = EditorWindow(store)
+        self.addCleanup(window.close)
+        self.addCleanup(window.document.mark_saved)
+        model = window.table.script
+        for name, usable, kind in (("B", True, "parallel"), ("Loop", False, "background"), ("B", True, "parallel")):
+            window.refresh([1])
+            window._field_changed({"behavior": name}, True)
+            box = window._form.controls["awaited"]
+            self.assertEqual((box.isEnabled(), box.isChecked(), model.timing(1)), (usable, True, kind))
+            self.assertEqual(window._form.timing_text.text(), TIMINGS[kind][0])
+        window._field_changed({"behavior": "Loop"}, True)
+        window.refresh([2])
+        self.assertTrue(window._form.controls["awaited"].isEnabled(), "停止では、残りの粒子を待てる")
 
 
 if __name__ == "__main__":
