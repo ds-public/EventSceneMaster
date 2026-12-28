@@ -42,6 +42,7 @@ RetroSoundMaster などのほかのツールに揃える。
 - 画面、操作、コマンドが変わった場合は、`documents/` の仕様書と `README.md` の該当する説明と、[マニュアル](Manual/index.html) の該当するページを直す。見た目が変わった場合は、`Manual/images/` の画像も撮り直す。
 - [リリースノート](ReleaseNote/index.html) の、最も新しい版の見出しのすぐ下に、日付（`yyyy/mm/dd`）と更新内容を加える。時刻は書かない。同じ版に同じ日付があれば、その一覧の先頭に加える。
 - バージョンは、人間から上げる指示があったときだけ変える。`SoftwareInfo.json` と `pyproject.toml` の `version` を同じ値にし、リリースノートのいちばん上に新しい版の見出しを加える。
+- マニュアルとリリースノートは、GitHub Pages（`https://ds-public.github.io/EventSceneMaster/Manual/`）でも公開する。直下の `.nojekyll` は消さない。消すと、文書の `{{` を Jekyll が構文とみなし、公開に失敗する。
 
 ## 情報の保存先
 

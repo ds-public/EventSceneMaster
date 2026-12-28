@@ -6,7 +6,7 @@
 
 ゲームの中で場面を再生するプログラムと、素材をゲームに入れる処理は含みません。使うゲームエンジンに合わせて、別に用意してください。このツールの再生は、動きを確かめるためのものです。
 
-図のある[マニュアル](Manual/index.html)と[更新履歴](ReleaseNote/index.html)は、画面の「ヘルプ」から開くか、`Manual/index.html` と `ReleaseNote/index.html` をブラウザで開いて読めます。
+図のある[マニュアル](https://ds-public.github.io/EventSceneMaster/Manual/)と[更新履歴](https://ds-public.github.io/EventSceneMaster/ReleaseNote/)は、ブラウザで読めます。導入した後は、画面の「ヘルプ」からも開けます。手元のファイルは `Manual/index.html` と `ReleaseNote/index.html` です。
 
 ## 導入
 
