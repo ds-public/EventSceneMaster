@@ -1,0 +1,197 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "森の入口",
+	"rows": [
+		{
+			"command": "PlayBgm",
+			"parameters": {
+				"asset": "酒場",
+				"fadeIn": 1
+			},
+			"memo": "Jump で移っても、表示と音声は続く"
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "魔物",
+				"instance": "魔物",
+				"x": 130,
+				"y": 85,
+				"scale": 0.5,
+				"alpha": 0,
+				"flip": true
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "魔物",
+				"animation": "Idle",
+				"loop": true
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "ここが森の入口だ。"
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "警報",
+				"volume": 0.6
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "alpha",
+				"to": 1,
+				"duration": 0.4
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "position",
+				"to": [
+					70,
+					85
+				],
+				"duration": 0.6,
+				"ease": "OutCubic"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "少年",
+				"text": "何か出た！"
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Jump"
+			},
+			"memo": "ジャンプ攻撃。体の動きはレイヤー 0"
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 0.2
+			}
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Attack",
+				"layer": 1,
+				"blend": 20
+			},
+			"memo": "跳んでいる途中で、レイヤー 1 に攻撃を重ねる"
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 0.25
+			}
+		},
+		{
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "爆発"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "rotation",
+				"to": -90,
+				"duration": 0.5,
+				"ease": "InQuad"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "魔物",
+				"property": "alpha",
+				"to": 0,
+				"duration": 0.5
+			}
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 0.1
+			},
+			"memo": "腕を振り切るまで"
+		},
+		{
+			"command": "PlayAnimation",
+			"parameters": {
+				"instance": "少年",
+				"animation": "Idle",
+				"loop": true,
+				"blend": 20
+			},
+			"memo": "振り切った姿から、20 フレームで待機へつなぐ"
+		},
+		{
+			"command": "StopAnimation",
+			"parameters": {
+				"instance": "少年",
+				"layer": 1,
+				"blend": 20
+			},
+			"memo": "攻撃も同じ長さで抜く"
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "RemoveSprite",
+			"parameters": {
+				"instance": "魔物"
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "%主人公%は、森へ進んだ。"
+			}
+		},
+		{
+			"command": "Call",
+			"parameters": {
+				"script": "画面の後片付け"
+			}
+		}
+	]
+}

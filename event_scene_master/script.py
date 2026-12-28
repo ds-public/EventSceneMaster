@@ -11,6 +11,7 @@ from pathlib import PureWindowsPath
 import re
 
 from .commands import COMMANDS, TWEEN_PROPERTIES, value
+from .state_machine import fits
 
 SCRIPT_VERSION = 3
 KINDS = ("sprite", "particle", "se", "bgm", "jingle")
@@ -193,12 +194,14 @@ class Checker:
     """すべてのスクリプトを見渡して、行の問題を調べる。
 
     animations は、素材の ID からアニメーションの {ID: 名前と説明} を返す関数。読めない素材では None を返す。
+    states は、素材の ID から、切り替え方のグループとイベント名の一覧を返す関数。読めない素材では None を返す。
     """
 
-    def __init__(self, scripts, shared, animations=lambda asset: None):
+    def __init__(self, scripts, shared, animations=lambda asset: None, states=lambda asset: None):
         self.scripts = list(scripts)
         self.shared = shared
         self.animations = animations
+        self.states = states
         self.ids = {script["scriptId"] for script in self.scripts}
         self.sources = {}
         for script in self.scripts:
@@ -211,6 +214,29 @@ class Checker:
         found = [item for asset in self.sources.get(name, ())
                  if isinstance(asset, str) and (item := self.animations(asset)) is not None]
         return {name: about for item in found for name, about in item.items()} if found else None
+
+    def candidates(self, kind, row):
+        """素材から決まる型の候補 {値: 名前と説明など}。素材を 1 つも読めなければ None。"""
+        name = row["parameters"].get("instance", "")
+        if kind == "animation":
+            return self.instance_animations(name)
+        sources = self.sources.get(name, ()) if isinstance(name, str) else ()
+        found = [item for asset in sources if isinstance(asset, str) and (item := self.states(asset)) is not None]
+        if not found:
+            return None
+        if kind == "animationEvent":
+            items = [{"id": event} for item in found for event in item["events"]]
+        else:
+            items = [group for item in found for group in item["groups"]]
+            if kind == "state":
+                items = [state for group in items if group["id"] == row["parameters"].get("group")
+                         for layer in group["layers"] for state in layer["states"]]
+            elif kind == "stateParameter":
+                items = [parameter for group in items for parameter in group["parameters"]]
+        result = {}
+        for item in items:
+            result.setdefault(item["id"], {"name": "", "memo": "", **item})
+        return result
 
     def problems(self):
         return [item for script in self.scripts for item in self.script(script)]
@@ -292,6 +318,32 @@ class Checker:
         names = self.instance_animations(row["parameters"].get("instance", ""))
         if not isinstance(item, str) or names is not None and item not in names:
             return "unknown_animation", f"アニメーション「{item}」が素材にありません"
+        return None
+
+    def _candidate(self, item, kind, row, code, label):
+        names = self.candidates(kind, row)
+        if not isinstance(item, str) or names is not None and item not in names:
+            return code, f"{label}「{item}」が素材にありません"
+        return None
+
+    def _stateGroup(self, item, parameter, row, labels):
+        return self._candidate(item, "stateGroup", row, "unknown_state_group", "グループ")
+
+    def _state(self, item, parameter, row, labels):
+        return self._candidate(item, "state", row, "unknown_state", "選んだグループのステート")
+
+    def _stateParameter(self, item, parameter, row, labels):
+        return self._candidate(item, "stateParameter", row, "unknown_state_parameter", "パラメータ")
+
+    def _animationEvent(self, item, parameter, row, labels):
+        return self._candidate(item, "animationEvent", row, "unknown_animation_event", "イベント")
+
+    def _stateValue(self, item, parameter, row, labels):
+        name = row["parameters"].get("parameter")
+        found = (self.candidates("stateParameter", row) or {}).get(name) if isinstance(name, str) else None
+        kinds = [found["type"]] if found else ["Bool", "Number"]
+        if not any(fits(kind, item) for kind in kinds):
+            return self._invalid("数値で指定してください" if kinds == ["Number"] else "真偽値で指定してください")
         return None
 
     def _tweenValue(self, item, parameter, row, labels):

@@ -80,6 +80,28 @@ class Preview(unittest.TestCase):
         self.assertIsNotNone(window.engine.prompt)
         self.assertEqual(self.pixel(window, 192, 150).name(), "#d0a020")
 
+    def test_states_start_at_the_exact_time(self):
+        """更新の間に遷移しても、遷移した時刻から動かす。"""
+        window = self.window(384, 216, script("A", row("AddSprite", asset="actor", instance="a", y=150),
+                                              row("PlayState", instance="a", group="G"), row("WaitEvent", instance="a", event="変わる"),
+                                              row("ShowMessage", text="文")))
+        folder = self.root / "Sprites/Actor"
+        path = folder / "Animations/Blink.json"
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), "events": [{"frame": 15, "name": "変わる", "value": ""}]}), encoding="utf-8")
+        states = [{"id": name, "animation": animation, "x": 0, "y": 0} for name, animation in (("Empty", None), ("Blink", "Blink"))]
+        (folder / "Animation.json").write_text(json.dumps({"type": "AnimationStates", "formatVersion": 1, "groups": [
+            {"id": "G", "parameters": [], "layers": [{"layer": 0, "initial": "Empty", "states": states, "transitions": [
+                {"from": "Empty", "to": "Blink", "when": "End"}]}]}]}), encoding="utf-8")
+        window.play(automatic=False)
+        window.frame(.2)
+        self.assertEqual((self.pixel(window, 192, 150).name(), window.engine.prompt), ("#f02020", None))
+        window.frame(.3)
+        self.assertEqual(self.pixel(window, 192, 150).name(), "#d0a020")
+        self.assertIsNotNone(window.engine.prompt)
+        (folder / "Animation.json").write_text("{}", encoding="utf-8")
+        window.play(automatic=False)
+        self.assertEqual(window.engine.result.error.code, "invalid_states")
+
     def test_sprite_color_is_argb(self):
         sprite(self.root / "Sprites/Actor", colors=(("Idle", "#FFFFFF"), ("Blink", "#FFFFFF")), tint="#80FF0000")
         wav(self.root / "Sounds/曲.wav")

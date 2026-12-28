@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
 from event_scene_master import tips
-from event_scene_master.asset_player import BASE, AssetPlayer
+from event_scene_master.asset_player import BASE, PAUSE, RESUME, AssetPlayer
 from event_scene_master.assets import AssetLibrary, identity, titles
 from event_scene_master.editor import EditorWindow
 from event_scene_master.particles import ParticleEffect, draw, stream, travel
@@ -135,7 +135,7 @@ class AssetPlayerTest(unittest.TestCase):
         self.assertEqual(self.controls(), {False})
         self.assertEqual(self.pixel(), "#f02020")
         self.assertEqual({self.pixel(4), self.pixel(12)}, {colors()["checker"], colors()["checker_back"]})
-        self.player.toggle()
+        self.player.play()
         self.assertFalse(self.player.running)
 
     def test_sprite_animation(self):
@@ -149,28 +149,68 @@ class AssetPlayerTest(unittest.TestCase):
         self.assertEqual(player.names.toolTip(), "ID: Blink\n1 行目\n2 行目")
         self.assertEqual((self.controls(), player.clock.text()), ({True}, "0.00 / 1.00 秒"))
         player.play_button.click()
-        self.assertEqual((player.running, player.play_button.text()), (True, "Ⅱ 一時停止"))
+        self.assertEqual((player.running, player.pause_button.text()), (True, PAUSE))
         player.advance(0.5)
         self.assertEqual((self.pixel(), player.clock.text()), ("#d0a020", "0.50 / 1.00 秒"))
-        player.play_button.click()
-        self.assertEqual((player.running, player.time), (False, 0.5))
+        player.pause_button.click()
+        self.assertEqual((player.running, player.time, player.pause_button.text()), (False, 0.5, RESUME))
+        player.pause_button.click()
+        self.assertEqual((player.running, player.time), (True, 0.5))
         player.stop_button.click()
         self.assertEqual((self.pixel(), player.time), ("#f02020", 0))
         # 1 回の再生は終わりで止まり、もう一度押すと先頭から始まる
-        player.toggle()
+        player.play()
         player.advance(5)
-        self.assertEqual((player.running, player.time), (False, 1))
-        player.toggle()
+        self.assertEqual((player.running, player.time, player.pause_button.isEnabled()), (False, 1, False))
+        player.play()
         self.assertEqual((player.running, player.time), (True, 0))
         player.loop_box.click()
         player.advance(1.25)
-        self.assertEqual((player.running, player.time), (True, 0.25))
+        self.assertEqual((player.running, player.clock.text()), (True, "0.25 / 1.00 秒"))
         player.slider.setValue(500)
         self.assertEqual((player.running, player.time), (False, 0.5))
         # ループの選択は、ほかのアニメーションに移っても保つ
+        player.stop()
         player.names.setCurrentIndex(0)
         player.names.setCurrentIndex(1)
         self.assertTrue(player.loop_box.isChecked())
+
+    def test_layers_and_blend(self):
+        """「停止」までは、選び直しても動きを続け、「再生」で重ねるか、つなぐ。"""
+        player, path = self.player, sprite(self.root / "Actor")
+        turn = {"type": "Animation", "formatVersion": 2, "durationFrames": 60, "tracks": [
+            {"elementId": "main", "position": [{"frame": 0, "x": 30, "y": 0}]}]}
+        (self.root / "Actor/Animations/Move.json").write_text(json.dumps(turn), encoding="utf-8")
+        player.open("sprite", path)
+        self.assertTrue(player.links.isVisible())
+
+        def x():
+            motion = player.view.motion
+            return motion.sprite._elements_at(motion.motions, player.view.time)[0]["position"]["x"]
+        player.names.setCurrentIndex(1)
+        player.loop_box.click()
+        player.play()
+        player.advance(0.5)
+        player.names.setCurrentIndex(2)
+        self.assertEqual((player.running, player.time), (True, 0.5))
+        player.layer.setValue(1)
+        player.blend.setValue(30)
+        self.assertIn("0.50 秒", player.blend.toolTip())
+        player.play()
+        self.assertEqual((player.slider.isEnabled(), sorted(player.motion.motions.layers)), (False, [0, 1]))
+        player.advance(0.25)
+        self.assertAlmostEqual(x(), 15)
+        player.advance(0.25)
+        self.assertEqual((x(), player.clock.text()), (30, "1.00 秒"))
+        # 「基本姿勢」は、レイヤーを元の姿に戻す
+        player.names.setCurrentIndex(0)
+        player.play()
+        player.advance(0.25)
+        self.assertAlmostEqual(x(), 15)
+        player.advance(1)
+        self.assertEqual((x(), player.running), (0, True))
+        player.stop()
+        self.assertEqual((player.running, self.controls(), player.time), (False, {False}, 0))
 
     def test_particle(self):
         glow = emitter("G", blendMode="Additive")
@@ -179,13 +219,14 @@ class AssetPlayerTest(unittest.TestCase):
         player = self.player
         player.open("particle", path)
         self.assertEqual(self.items(), ["はぜる", "Burn"])
+        self.assertFalse(player.links.isVisible())
         self.assertEqual(player.names.toolTip(), "ID: Pop\n一度だけ")
         # 止まっている間も、何が出るか分かる
         self.assertGreater(player.view.time, 0)
         self.assertEqual(player.time, 0)
         self.assertFalse(player.loop_box.isChecked())
         with patch("event_scene_master.particles.new_seed", side_effect=(1, 2)):
-            player.toggle()
+            player.play()
             self.assertEqual(player.motion.playing.seed, 1)
             player.advance(0.1)
             player.loop_box.click()
@@ -193,7 +234,7 @@ class AssetPlayerTest(unittest.TestCase):
             player.advance(3)
             self.assertTrue(player.running)
             player.stop()
-            player.toggle()
+            player.play()
             self.assertEqual(player.motion.playing.seed, 2)
         player.names.setCurrentIndex(1)
         self.assertEqual((player.running, player.loop_box.isChecked()), (False, True))
@@ -212,7 +253,7 @@ class AssetPlayerTest(unittest.TestCase):
     def test_hidden_player_stops(self):
         self.player.open("sprite", sprite(self.root / "Actor"))
         self.player.names.setCurrentIndex(1)
-        self.player.toggle()
+        self.player.play()
         self.player.hide()
         self.player._tick()
         self.assertFalse(self.player.running)
@@ -256,7 +297,7 @@ class AnimationNamesTest(unittest.TestCase):
                 # 再生中に AI の作業が始まったら止める
                 editor.tabs.setCurrentIndex(0)
                 editor.player.names.setCurrentIndex(1)
-                editor.player.toggle()
+                editor.player.play()
                 editor._mask(True)
                 self.assertFalse(editor.player.running)
                 editor._mask(False)

@@ -1,6 +1,5 @@
 """イベントを再生するプレビュー。ゲームの再生ランタイムとは別の、確認用のエミュレーター。"""
 
-from dataclasses import dataclass
 from time import monotonic
 
 from PySide6.QtCore import QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
@@ -11,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .assets import AssetError, AssetLibrary
+from .motion import Motions
 from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_sprites import CompositeSprite
@@ -42,25 +42,6 @@ def show_in_work_area(window, *, anchor=None):
     frame = window.frameGeometry()
     window.move(area.x() + max(0, (area.width() - frame.width()) // 2),
                 area.y() + max(0, (area.height() - frame.height()) // 2))
-
-
-@dataclass
-class _Animation:
-    instance: str
-    name: str
-    started: float
-    duration: float
-    loop: bool
-    # 終わった後に見せ続けるフレーム
-    held: float | None = None
-
-    def frame(self, now):
-        if self.held is not None:
-            return self.name, self.held
-        elapsed = max(0.0, now - self.started)
-        if self.loop and self.duration:
-            elapsed %= self.duration
-        return self.name, min(self.duration, elapsed) * 60
 
 
 def screen_region(motion, progress, area):
@@ -118,7 +99,7 @@ class PreviewCanvas(QWidget):
         self.setMinimumSize(192, 108)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.sprites = {}
-        self.animations = {}
+        self.motions = {}
         self.now = 0.0
         self.message = None
         self._message_started = 0.0
@@ -140,7 +121,7 @@ class PreviewCanvas(QWidget):
         self.screen = None
         self.set_prompt(None)
         self.sprites.clear()
-        self.animations.clear()
+        self.motions.clear()
         self._buttons.clear()
         self.now = 0.0
         self.update()
@@ -210,7 +191,7 @@ class PreviewCanvas(QWidget):
             painter.scale(1, -1)
             # 安定ソートで同じ優先順位のインスタンスを追加順に描画する。
             for name, (sprite, pose) in sorted(self.sprites.items(), key=lambda item: item[1][1]["priority"]):
-                sprite.paint(painter, pose, self._animation_frames(name))
+                sprite.paint(painter, pose, self.motions.get(name), self.now)
             painter.restore()
             painter.restore()
             self._draw_input(painter, display_width, display_height)
@@ -219,10 +200,6 @@ class PreviewCanvas(QWidget):
         finally:
             painter.end()
         return frame
-
-    def _animation_frames(self, name):
-        return [frame for item in self.animations.values()
-                if item.instance == name for frame in (item.frame(self.now),)]
 
     def _draw_input(self, painter, width, height):
         self._buttons = []
@@ -373,14 +350,17 @@ class ValueTable(QWidget):
 
 
 class PreviewWindow(QWidget):
-    """スクリプトを選んで再生する画面。snapshot を渡すと、保存前の内容を再生する。"""
+    """スクリプトを選んで再生する画面。snapshot を渡すと、保存前の内容を再生する。
+
+    parent を渡すと、その画面より常に手前に表示する。
+    """
 
     # 再生を止めた問題の場所（スクリプトの ID、行）
     failed = Signal(str, int)
     values_changed = Signal(dict)
 
-    def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic):
-        super().__init__()
+    def __init__(self, store, token=None, *, snapshot=None, names=None, audio_factory=QtAudio, clock=monotonic, parent=None):
+        super().__init__(parent, Qt.WindowType.Window)
         self.store, self.token, self.clock = store, token, clock
         self.names = names or Names()
         self.engine = None
@@ -455,6 +435,7 @@ class PreviewWindow(QWidget):
         self._library = AssetLibrary(self.store.root, snapshot["shared"])
         self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,
                                    duration=lambda asset, animation: self._sprite(asset).duration(animation),
+                                   states=lambda asset: self._sprite(asset).states(),
                                    inputs=self.values.values() if inputs is None else inputs)
         self._first = script_id or self.scripts.currentData()
         self.engine.start(self._first, *self.canvas.virtual_size)
@@ -519,12 +500,16 @@ class PreviewWindow(QWidget):
         canvas = self.canvas
         match event["type"]:
             case "sprite_shown":
-                canvas.sprites[event["instance"]] = self._sprite(event["asset"]), event["pose"]
+                asset = self._sprite(event["asset"])
+                canvas.sprites[event["instance"]] = asset, event["pose"]
+                canvas.motions[event["instance"]] = Motions(asset.animations)
             case "sprite_updated":
                 canvas.sprites[event["instance"]][1].update(event["pose"])
             case "sprite_removed":
                 canvas.sprites.pop(event["instance"], None)
-                canvas.animations = {key: item for key, item in canvas.animations.items() if item.instance != event["instance"]}
+                canvas.motions.pop(event["instance"], None)
+            case "motion":
+                self._move(event, event["at"])
             case "screen":
                 canvas.screen = event["screen"]
             case "prompt":
@@ -555,18 +540,20 @@ class PreviewWindow(QWidget):
             except (AssetError, OSError) as error:
                 failed(str(error))
         elif event["kind"] == "animation":
-            animations = self.canvas.animations
-            for key, item in tuple(animations.items()):
-                if item.instance == data["instance"] and (item.name == data["animation"] or item.held is not None):
-                    del animations[key]
-            animations[operation_id] = _Animation(data["instance"], data["animation"], event["time"], data["length"], data["loop"])
+            # 終わった後も最後の姿を保つため、終わりの通知では何もしない
+            self._move(data, event["time"])
+
+    def _move(self, data, at):
+        """レイヤーの動きを、時刻 at から始めるか、止める。"""
+        motions = self.canvas.motions[data["instance"]]
+        if data["animation"] is None:
+            motions.stop(data["layer"], data["blend"], at)
+        else:
+            motions.play(data["layer"], data["animation"], data["loop"], data["blend"], at)
 
     def _ended_operation(self, event):
         if event["kind"] in ("bgm", "se"):
             self.audio.stop(event["id"])
-        elif event["id"] in self.canvas.animations:
-            animation = self.canvas.animations[event["id"]]
-            animation.held = animation.frame(event["time"])[1]
 
 
 def run_preview(store, token=None):

@@ -330,10 +330,8 @@ class EditorWindow(QWidget):
 
     def _mask(self, enabled):
         self.locked = enabled
-        if enabled and self._preview is not None:
-            self._preview.close()
-            self._preview = None
         if enabled:
+            self._close_preview()
             self.stop_listening()
             self.player.halt()
             Tips.shared().hide()
@@ -476,7 +474,8 @@ class EditorWindow(QWidget):
         assets_changed = form or self.library.shared is not document.shared
         if assets_changed:
             self.library = AssetLibrary(self.store.root, document.shared)
-        self.checker = Checker((entry["script"] for entry in document.scripts), document.shared, self.library.animations)
+        self.checker = Checker((entry["script"] for entry in document.scripts), document.shared,
+                               self.library.animations, self.library.states)
         self._problems = self.checker.problems()
         self._show_scripts()
         if assets_changed:
@@ -488,7 +487,7 @@ class EditorWindow(QWidget):
                 found.setdefault(item.row, []).append(item)
         self._syncing = True
         self.table.script.show(self.rows, found, self.names, document.shared["effects"],
-                               lambda instance: titles(self.checker.instance_animations(instance) or {}))
+                               lambda kind, row: titles(self.checker.candidates(kind, row) or {}))
         chosen = chosen or ([0] if self.rows else [])
         if chosen != self.table.chosen():
             self.table.choose(chosen)
@@ -604,9 +603,15 @@ class EditorWindow(QWidget):
                 own = [item["parameters"].get("instance") for item in self.rows if item["command"] == "AddSprite"]
                 names = list(dict.fromkeys([name for name in own if name in self.checker.sources] + sorted(self.checker.sources)))
                 names = [name for name in names if name]
-            case "animation":
-                found = self.checker.instance_animations(row["parameters"].get("instance", "")) or {}
-                return [(name, text, identity(name, found[name])) for name, text in titles(found).items()]
+            case "animation" | "stateGroup" | "state" | "stateParameter":
+                found = self.checker.candidates(kind, row) or {}
+                first = [("", "最初のステート", "グループで決めた、最初のステートから始めます")] if kind == "state" else []
+                return first + [(name, text, identity(name, found[name])) for name, text in titles(found).items()]
+            case "animationEvent":
+                names = self.checker.candidates(kind, row) or {}
+            case "stateValue":
+                found = (self.checker.candidates("stateParameter", row) or {}).get(row["parameters"].get("parameter"))
+                return [] if found and found["type"] == "Number" else [(True, "オン"), (False, "オフ")]
         return [(name, name) for name in names]
 
     # --- 行の編集 ---
@@ -899,16 +904,22 @@ class EditorWindow(QWidget):
             return
         self.stop_listening()
         self.player.halt()
-        if self._preview is not None:
-            self._preview.close()
+        self._close_preview()
         snapshot = {**self._snapshot, "scripts": self.document.scripts, "shared": self.document.shared}
-        self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names)
+        self._preview = PreviewWindow(self.store, snapshot=snapshot, names=self.names, parent=self)
         self._preview.scripts.setCurrentIndex(self._preview.scripts.findData(self.active_id))
         self._preview.failed.connect(self._preview_failed)
         self._preview.values_changed.connect(self._values_changed)
         show_in_work_area(self._preview, anchor=self)
         if start:
             self._preview.play(self.active_id)
+
+    def _close_preview(self):
+        if self._preview is not None:
+            self._preview.close()
+            # この画面に属しているため、参照をなくすだけでは残る
+            self._preview.deleteLater()
+            self._preview = None
 
     def _preview_failed(self, script_id, row):
         if self.document.entry(script_id) is not None and row < len(self.document.rows(script_id)):
@@ -945,8 +956,7 @@ class EditorWindow(QWidget):
         self.keeper.stop()
         self.stop_listening()
         self.player.halt()
-        if self._preview is not None:
-            self._preview.close()
+        self._close_preview()
         self.store.close_editor(self.editor_id)
         super().closeEvent(event)
 

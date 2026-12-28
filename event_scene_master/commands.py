@@ -40,6 +40,8 @@ class Parameter:
     maximum: float = 0
     decimals: int = 0
     unit: str = ""
+    # 負の値のときに、表の要約に添える説明
+    negative: str = ""
     options: tuple[str, ...] = ()
     kinds: tuple[str, ...] = ()
     # 既定値のままでも、表の要約に出す
@@ -87,6 +89,7 @@ _INSTANCE = Parameter("instance", "instance", description="対象のインスタ
 # 続けて動く命令の項目。「待機」が終わりを待つかを、行ごとに決める
 _AWAITED = Parameter("awaited", "bool", True, description="「待機」（WaitAll）で、これが終わるまで待ちます。外すと、終わる前でも先へ進みます")
 _NOT_AWAITED = replace(_AWAITED, default=False)
+_LAYER = _number("layer", 0, 0, 15, description="同時に再生するためのレイヤー。1 つに 1 つだけ再生し、同じ項目を動かすときは大きい番号を優先します")
 _VOLUME = _number("volume", 1, 0, 1, 2, description="音量。1 で素材のままの大きさです")
 
 COMMANDS = MappingProxyType({command.id: command for command in (
@@ -108,10 +111,32 @@ COMMANDS = MappingProxyType({command.id: command for command in (
         Parameter("flip", "bool", False, description="左右を反対にして表示します"),
         _number("priority", 0, -10000, 10000, 1, description="重なる順。大きいほど手前に表示します"))),
     Command("RemoveSprite", "sprite", "インスタンスを消します。再生中の動きも止まります。", (_INSTANCE,)),
-    Command("PlayAnimation", "sprite", "アニメーションを再生します。違うアニメーションは同時に再生できます。",
+    Command("PlayAnimation", "sprite", "アニメーションを再生します。レイヤーを分けると、同時に再生できます。",
             (_INSTANCE, Parameter("animation", "animation", description="再生するアニメーション。素材が持っているものから選びます"),
-             Parameter("loop", "bool", False, description="繰り返し再生します。「待機」（WaitAll）では終わりを待ちません"), _AWAITED),
+             Parameter("loop", "bool", False, description="繰り返し再生します。「待機」（WaitAll）では終わりを待ちません"),
+             _LAYER, _number("blend", 0, -600, 600, 0, "フレーム", negative="遅らせてつなぐ",
+                             description="今の姿からなめらかにつなぐ長さ。60 で 1 秒、0 ですぐに切り替えます。"
+                                         "マイナスにすると、つなぎ終わってから再生を始めます"), _AWAITED),
             timing="parallel", endless="loop", overlap="replace"),
+    Command("StopAnimation", "sprite", "レイヤーのアニメーションを止め、下のレイヤーか元の姿に戻します。",
+            (_INSTANCE, _LAYER, _number("blend", 0, 0, 600, 0, "フレーム", description="元の姿になめらかに戻す長さ。60 で 1 秒、0 ですぐに戻します"),
+             _AWAITED), timing="parallel", length="blend", overlap="replace"),
+    Command("PlayState", "sprite", "SpriteMaster で作った切り替え方（アニメーションステート）で再生します。条件に応じて、次の動きへ自動で移ります。",
+            (_INSTANCE, Parameter("group", "stateGroup", description="使うグループ。素材が持っているものから選びます"),
+             Parameter("state", "state", required=False,
+                       description="始めるステート。同じグループを再生中なら、このステートを含むレイヤーだけを移します"),
+             _number("blend", 0, -600, 600, 0, "フレーム", negative="遅らせてつなぐ",
+                     description="今の姿からなめらかにつなぐ長さ。60 で 1 秒、0 ですぐに切り替えます。"
+                                 "マイナスにすると、つなぎ終わってから再生を始めます"),
+             replace(_AWAITED, description="「待機」（WaitAll）で、動きが落ち着くまで待ちます。ループする動きに移れば、そこで落ち着いたとみなします")),
+            timing="parallel", overlap="replace"),
+    Command("SetParameter", "sprite", "「ステート再生」（PlayState）で再生中の、切り替えの条件に使う値を変えます。", (
+        _INSTANCE, Parameter("parameter", "stateParameter", description="変えるパラメータ。再生中のグループにあるものを選びます"),
+        Parameter("value", "stateValue", True, always_shown=True, description="新しい値。1 回の合図では、「オン」で合図を出します"),
+        replace(_AWAITED, description="「待機」（WaitAll）で、この変更による動きが落ち着くまで待ちます")),
+        timing="parallel", overlap="replace"),
+    Command("WaitEvent", "sprite", "「ステート再生」（PlayState）の動きが、アニメーションのイベントを通過するまで待ちます。",
+            (_INSTANCE, Parameter("event", "animationEvent", description="待つイベント。アニメーションに付けた名前から選びます")), timing="blocking"),
     Command("Tween", "sprite", "位置などを、時間をかけて変えます。", (
         _INSTANCE, _choice("property", TWEEN_PROPERTIES, "position", "変える項目。選び直すと、開始値と終了値は初期値に戻ります"),
         Parameter("from", "tweenValue", None, required=False, description="変わり始めの値"),
@@ -184,7 +209,7 @@ def describe():
                      "default": parameter.default, "description": parameter.description}
             if parameter.type == "number":
                 shown.update(minimum=parameter.minimum, maximum=parameter.maximum, decimals=parameter.decimals)
-            for key in ("unit", "options", "kinds"):
+            for key in ("unit", "negative", "options", "kinds"):
                 if getattr(parameter, key):
                     shown[key] = getattr(parameter, key)
             if parameter.type == "tweenValue":

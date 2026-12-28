@@ -249,7 +249,7 @@ except ProjectError as error:
     def test_commands_need_no_project(self):
         result = subprocess.run([sys.executable, "-m", "event_scene_master", "commands"], capture_output=True, timeout=15)
         found = json.loads(result.stdout)["result"]["commands"]
-        self.assertEqual(len(found), 16)
+        self.assertEqual(len(found), 20)
         self.assertIn("minimum", found[0]["parameters"][0])
 
     def test_former_projects_are_refused_without_changes(self):

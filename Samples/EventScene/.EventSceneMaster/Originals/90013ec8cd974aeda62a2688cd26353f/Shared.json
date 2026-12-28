@@ -1,0 +1,132 @@
+{
+	"formatVersion": 1,
+	"settings": {
+		"viewportPivot": {
+			"x": 0.5,
+			"y": 0
+		},
+		"executionLimits": {
+			"maxRowsPerFrame": 256,
+			"maxRowsWithoutWait": 100000,
+			"maxCallDepth": 64
+		}
+	},
+	"assets": {
+		"少年": {
+			"kind": "sprite",
+			"path": "Character/Character.json"
+		},
+		"魔物": {
+			"kind": "sprite",
+			"path": "Enemy/Enemy.json"
+		},
+		"火花": {
+			"kind": "particle",
+			"path": "Effects/Sparks/Sparks.json"
+		},
+		"拾う": {
+			"kind": "se",
+			"path": "SE/pickup.wav"
+		},
+		"警報": {
+			"kind": "se",
+			"path": "SE/alarm.wav"
+		},
+		"宝箱": {
+			"kind": "se",
+			"path": "SE/treasure.wav"
+		},
+		"爆発": {
+			"kind": "se",
+			"path": "SE/explosion.wav"
+		},
+		"野原": {
+			"kind": "bgm",
+			"path": "BGM/field.ogg"
+		},
+		"酒場": {
+			"kind": "bgm",
+			"path": "BGM/tavern.ogg"
+		},
+		"ファンファーレ": {
+			"kind": "jingle",
+			"path": "Jingle/jingle.ogg"
+		}
+	},
+	"effects": {
+		"blackout": {
+			"name": "暗転",
+			"memo": "場面の切り替えに使う",
+			"color": "#FF000000",
+			"motion": "uniform",
+			"duration": 0.5
+		},
+		"black": {
+			"name": "すぐ暗くする",
+			"memo": "最初に画面を隠しておく",
+			"color": "#FF000000",
+			"motion": "uniform",
+			"duration": 0.0
+		},
+		"whiteout": {
+			"name": "白く光る",
+			"memo": "",
+			"color": "#FFFFFFFF",
+			"motion": "uniform",
+			"duration": 0.3
+		},
+		"dusk": {
+			"name": "夕闇（半透明）",
+			"memo": "半透明の色の確認",
+			"color": "#80200840",
+			"motion": "uniform",
+			"duration": 1.0
+		},
+		"iris": {
+			"name": "中央から",
+			"memo": "",
+			"color": "#FF000000",
+			"motion": "center",
+			"duration": 0.6
+		},
+		"close": {
+			"name": "外側から",
+			"memo": "",
+			"color": "#FF000000",
+			"motion": "edges",
+			"duration": 0.6
+		},
+		"wipe_left": {
+			"name": "左から",
+			"memo": "",
+			"color": "#FF102040",
+			"motion": "left",
+			"duration": 0.6
+		},
+		"wipe_right": {
+			"name": "右から",
+			"memo": "",
+			"color": "#FF102040",
+			"motion": "right",
+			"duration": 0.6
+		},
+		"wipe_top": {
+			"name": "上から",
+			"memo": "",
+			"color": "#FF102040",
+			"motion": "top",
+			"duration": 0.6
+		},
+		"wipe_bottom": {
+			"name": "下から",
+			"memo": "",
+			"color": "#FF102040",
+			"motion": "bottom",
+			"duration": 0.6
+		}
+	},
+	"previewValues": {
+		"主人公": "アキラ",
+		"レベル": "5"
+	}
+}

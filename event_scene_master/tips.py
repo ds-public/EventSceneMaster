@@ -237,6 +237,16 @@ def put_choice(box, text):
     watch(view.viewport())
 
 
+def put_seconds(box, text):
+    """フレーム数の欄の説明。今の値の秒数を添える。"""
+    def follow(frames):
+        box.setToolTip(f"{text}\n今の値: {abs(frames) / 60:.2f} 秒")
+
+    put(box, text)
+    follow(box.value())
+    box.valueChanged.connect(follow)
+
+
 def put_inside(box, text, reason=""):
     """複数の部品をまとめた入力欄で、説明のない部品に付ける。"""
     for widget in (box, *box.findChildren(QWidget)):

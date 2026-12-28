@@ -40,9 +40,9 @@ class Runtime(unittest.TestCase):
             self.assertTrue(0 <= engine.sprites["a"]["alpha"] <= 1)
 
     def test_animations(self):
-        """同じものは置き換え、違うものは重ねる。ループは待たない。"""
+        """レイヤーが違えば重ね、同じものは 1 つだけにする。ループは待たない。"""
         engine, _ = runner(script("A", ADD, row("PlayAnimation", instance="a", animation="Idle", loop=True),
-                                  row("PlayAnimation", instance="a", animation="Blink"), row("PlayAnimation", instance="a", animation="Blink"),
+                                  row("PlayAnimation", instance="a", animation="Blink", layer=1), row("PlayAnimation", instance="a", animation="Blink", layer=2),
                                   row("WaitAll"), row("ShowMessage", text="終")))
         engine.advance(0)
         self.assertEqual(sorted(item.data["animation"] for item in engine.operations.values()), ["Blink", "Idle"])
@@ -50,6 +50,20 @@ class Runtime(unittest.TestCase):
         engine.advance(.5)
         self.assertEqual([item.data["animation"] for item in engine.operations.values()], ["Idle"])
         self.assertIsNotNone(engine.prompt)
+
+    def test_blend_and_delay_are_awaited(self):
+        """素材の尺は 0.5 秒。つなぎと遅れが終わるまで待つ。"""
+        for command, blend, end in (("PlayAnimation", 12, .5), ("PlayAnimation", 60, 1), ("PlayAnimation", -30, 1), ("StopAnimation", 30, .5)):
+            extra = {"animation": "Idle"} if command == "PlayAnimation" else {}
+            engine, _ = runner(script("A", ADD, row("PlayAnimation", instance="a", animation="Walk", loop=True),
+                                      row(command, instance="a", blend=blend, **extra), row("WaitAll"), row("ShowMessage", text="終")))
+            with self.subTest(command, blend=blend):
+                engine.advance(0)
+                self.assertEqual(len(engine.operations), 1, "同じレイヤーは入れ替える")
+                engine.advance(end - .01)
+                self.assertIsNone(engine.prompt)
+                engine.advance(end)
+                self.assertIsNotNone(engine.prompt)
 
     def test_bgm_is_replaced_at_once_and_sounds_overlap(self):
         engine, events = runner(script("A", row("PlayBgm", asset="曲", fadeIn=1), row("PlayBgm", asset="曲2"),

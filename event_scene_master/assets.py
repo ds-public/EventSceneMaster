@@ -10,6 +10,8 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 
+from .state_machine import read_groups
+
 # 種別と、使うルートフォルダ
 ROOTS = {"sprite": "sprites", "particle": "sprites", "se": "sounds", "bgm": "sounds", "jingle": "sounds"}
 _SPRITE_TYPES = {"CompositeSprite": "sprite", "Particle": "particle"}
@@ -106,6 +108,7 @@ class AssetLibrary:
         self.project = project
         self.shared = shared
         self._animations = {}
+        self._states = {}
         self._about = {}
 
     def root(self, name: str) -> Path:
@@ -142,6 +145,19 @@ class AssetLibrary:
                 found = None
             self._animations[asset_id] = found
         return self._animations[asset_id]
+
+    def states(self, asset_id: str) -> dict | None:
+        """アニメーションの切り替え方の {"groups": グループの一覧, "events": イベント名の一覧}。読めなければ None。"""
+        if asset_id not in self._states:
+            try:
+                folder = self.file(asset_id).parent
+                motions = [_read(path) for path in sorted((folder / "Animations").glob("*.json"))]
+                events = [item["name"] for data in motions if data for item in data.get("events", [])]
+                found = {"groups": read_groups(folder), "events": list(dict.fromkeys(events))}
+            except (AssetError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                found = None
+            self._states[asset_id] = found
+        return self._states[asset_id]
 
     def about(self, asset_id: str) -> dict:
         """制作ツールで付けた名前と説明。ファイルが見つからなければ空。"""

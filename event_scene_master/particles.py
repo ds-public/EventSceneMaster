@@ -14,7 +14,8 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QPainter, QTransform
 
 from .easing import ease
-from .preview_sprites import DEFAULTS, SpriteAsset, sample, snapped
+from .motion import sample
+from .preview_sprites import DEFAULTS, SpriteAsset, snapped
 from .runtime import PlaybackError
 from .script import rgba
 

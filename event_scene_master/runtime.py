@@ -9,7 +9,9 @@ import re
 
 from .commands import COMMANDS, values
 from .easing import ease
+from .motion import FPS, span
 from .script import Checker
+from .state_machine import Machine, Motion, StateData, StateError
 
 _TEXT = re.compile(r"%%|%([^%\r\n]+)%")
 
@@ -53,6 +55,9 @@ class Operation:
     duration: float | None
     awaited: bool
     data: dict = field(default_factory=dict)
+    # ステートの再生だけが使う。notices は、この更新で通過したイベントの (時刻, 名前)
+    machine: Machine | None = None
+    notices: list = field(default_factory=list)
 
 
 class _Commands:
@@ -87,7 +92,7 @@ class _Commands:
             raise PlaybackError("duplicate_instance", f"インスタンス「{instance}」は、すでに表示しています")
         pose = {"position": [x, y], "scale": scale, "rotation": rotation, "alpha": alpha, "flip": flip, "priority": priority}
         self.emit("sprite_shown", instance=instance, asset=asset, pose=self.placed(pose))
-        self.sprites[instance] = {"asset": asset, **pose}
+        self.sprites[instance] = {"asset": asset, "layers": set(), **pose}
 
     def RemoveSprite(self, instance):
         self.sprite(instance)
@@ -95,10 +100,44 @@ class _Commands:
         del self.sprites[instance]
         self.emit("sprite_removed", instance=instance)
 
-    def PlayAnimation(self, instance, animation, loop, awaited):
+    def PlayAnimation(self, instance, animation, loop, layer, blend, awaited):
         duration = self.duration(self.sprite(instance)["asset"], animation)
-        self.begin("animation", ("animation", instance, animation), None if loop else duration, awaited=awaited and not loop,
-                   instance=instance, animation=animation, loop=loop, length=duration)
+        self.leave_states(instance)
+        # 同じアニメーションは 1 つだけとし、別のレイヤーのものは、こちらへ移す
+        self.stop_where(lambda item: item.kind == "animation" and item.data["instance"] == instance and item.data["animation"] == animation)
+        self.begin("animation", ("animation", instance, layer), None if loop else span(blend, duration), awaited=awaited and not loop,
+                   instance=instance, animation=animation, loop=loop, layer=layer, blend=blend, length=duration)
+        self.sprites[instance]["layers"].add(layer)
+
+    def StopAnimation(self, instance, layer, blend, awaited):
+        self.sprite(instance)
+        self.leave_states(instance)
+        self.begin("animation", ("animation", instance, layer), span(blend, 0), awaited=awaited,
+                   instance=instance, animation=None, loop=False, layer=layer, blend=blend, length=0)
+
+    def PlayState(self, instance, group, state, blend, awaited):
+        sprite, channel = self.sprite(instance), ("states", instance)
+        item = next((item for item in self.operations.values() if item.channel == channel), None)
+        if item is not None and state and item.data["group"] == group:
+            item.machine.play(state, blend)
+        else:
+            machine = Machine(self.states(sprite["asset"]), group, state, blend)
+            # 個別に再生していたものは、同じレイヤーなら入れ替え、ほかは元の姿に戻す
+            self.stop_where(lambda item: item.kind == "animation" and item.data["instance"] == instance)
+            rest = sprite["layers"] - {layer.data["layer"] for layer in machine.layers}
+            item = self.begin("states", channel, None, machine=machine, instance=instance, group=group)
+            machine.log += [Motion(0, layer, "", None, False, abs(blend)) for layer in sorted(rest)]
+            sprite["layers"] = {layer.data["layer"] for layer in machine.layers}
+        item.data["awaited"] = awaited
+
+    def SetParameter(self, instance, parameter, value, awaited):
+        item = self.playing(instance)
+        item.machine.set(parameter, value)
+        item.data["awaited"] = awaited
+
+    def WaitEvent(self, instance, event):
+        self.playing(instance)
+        self.block(lambda: not self.passed(instance, event))
 
     def Tween(self, instance, property, to, duration, ease, awaited, **start):
         sprite = self.sprite(instance)
@@ -147,15 +186,18 @@ class EventRuntime(_Commands):
     """1 つのイベントの実行状態。start の後、advance に単調に増える時刻を渡して進める。
 
     duration(素材の ID, アニメーション名) は、アニメーションの秒数を返す。
+    states(素材の ID) は、アニメーションの切り替え方（StateData）を返す。
     inputs は、ゲームから渡す名前と値。台詞の %名前% に使う。
     """
 
-    def __init__(self, scripts, shared, *, emit=lambda event: None, duration=lambda asset, animation: 0.0, inputs=None):
+    def __init__(self, scripts, shared, *, emit=lambda event: None, duration=lambda asset, animation: 0.0,
+                 states=lambda asset: StateData(), inputs=None):
         self.scripts = {script["scriptId"]: script for script in deepcopy(list(scripts))}
         self.shared = deepcopy(shared)
         self.limits = self.shared["settings"]["executionLimits"]
         self.inputs = dict(inputs or {})
         self.duration = duration
+        self.states = states
         self._sink = emit
         self._checker = Checker(self.scripts.values(), self.shared)
         self.now = 0.0
@@ -168,6 +210,9 @@ class EventRuntime(_Commands):
         self.prompt = None
         self.result = None
         self._blocked = None
+        # スクリプトが達した時刻。通知を待った後は、更新の時刻でなく、通過したちょうどの時刻とする
+        self._reached = 0.0
+        self._passed_at = None
         self._steps = 0
         self._serial = 0
         self._current = None
@@ -182,7 +227,7 @@ class EventRuntime(_Commands):
         self._size = width, height
         try:
             self.enter(script_id)
-        except PlaybackError as error:
+        except (PlaybackError, StateError) as error:
             self._fail(error)
         return self.result
 
@@ -195,18 +240,26 @@ class EventRuntime(_Commands):
         if self._blocked is not None and now > self.now:
             self._steps = 0
         self.now = now
+        if self._blocked is None:
+            self._reached = now
         try:
+            for item in list(self.operations.values()):
+                item.notices.clear()
             for item in list(self.operations.values()):
                 self._sample(item)
             for _ in range(self.limits["maxRowsPerFrame"]):
                 if self._blocked is not None:
+                    # 続けて実行した行での、パラメータの変更を反映する
+                    for item in self.operations.values():
+                        self.follow(item)
                     if self._blocked():
                         break
                     self._blocked = None
+                    self._reached = now if self._passed_at is None else self._passed_at
                 self._step()
                 if self.result is not None:
                     break
-        except PlaybackError as error:
+        except (PlaybackError, StateError) as error:
             self._fail(error)
         return self.result
 
@@ -240,7 +293,7 @@ class EventRuntime(_Commands):
 
     def block(self, still):
         """still() が真の間、次の行へ進まない。"""
-        self._blocked = still
+        self._blocked, self._passed_at = still, None
 
     def find(self, script_id):
         if script_id not in self.scripts:
@@ -262,6 +315,50 @@ class EventRuntime(_Commands):
             raise PlaybackError("unknown_instance", f"インスタンス「{name}」は表示していません")
         return self.sprites[name]
 
+    def playing(self, instance):
+        """ステートの再生。"""
+        self.sprite(instance)
+        for item in self.operations.values():
+            if item.channel == ("states", instance):
+                return item
+        raise PlaybackError("not_playing_states", f"インスタンス「{instance}」は、「ステート再生」（PlayState）で再生していません")
+
+    def leave_states(self, instance):
+        """切り替えをやめる。レイヤーごとの今の動きは続ける。"""
+        for item in self.operations.values():
+            if item.channel == ("states", instance):
+                self.follow(item)
+        self.stop_where(lambda item: item.channel == ("states", instance))
+
+    def follow(self, item):
+        """ステートの再生を今の時刻まで進め、始めた動きと通過したイベントを伝える。"""
+        machine = item.machine
+        if machine is None:
+            return
+        # 遷移は、続けて実行した行での変更を合わせて調べる。そのため、命令の処理からではなく、待つ行に達したときに呼ぶ
+        machine.update((self.now - item.start) * FPS)
+        for entry in machine.log:
+            at, place = item.start + entry.frame / FPS, {"instance": item.data["instance"], "layer": entry.layer}
+            if isinstance(entry, Motion):
+                self.emit("motion", **place, animation=entry.animation, loop=entry.loop, blend=entry.blend, at=at)
+            else:
+                item.notices.append((at, entry.name))
+                self.emit("notified", **place, name=entry.name, value=entry.value, at=at)
+        machine.log.clear()
+        item.awaited = item.data.get("awaited", False) and not machine.settled
+
+    def passed(self, instance, name):
+        """スクリプトが達した時刻から後に、イベントを通過したか。続けて待つときに同じものを使わないよう、使った所までを除く。"""
+        item = self.playing(instance)
+        for index, (at, found) in enumerate(item.notices):
+            if found == name and at > self._reached - 1e-6:
+                del item.notices[:index + 1]
+                self._passed_at = at
+                return True
+        if item.machine.settled and not item.machine.repeats(name):
+            raise PlaybackError("event_not_coming", f"動きが落ち着いたため、イベント「{name}」を通過しません")
+        return False
+
     def fill(self, text):
         """台詞の %名前% を、外部の値に置き換える。"""
         def replace(match):
@@ -280,14 +377,16 @@ class EventRuntime(_Commands):
         x, y = pose["position"]
         return {**pose, "position": [x + pivot["x"] * self._size[0], y + pivot["y"] * self._size[1]]}
 
-    def begin(self, kind, channel, duration, *, awaited=False, **data):
+    def begin(self, kind, channel, duration, *, awaited=False, machine=None, **data):
         if channel is not None:
             self.stop_channel(channel)
         self._serial += 1
-        item = Operation(self._serial, kind, channel, self.now, duration, awaited, data)
+        item = Operation(self._serial, kind, channel, self.now, duration, awaited, data, machine)
         self.operations[item.id] = item
         self.emit("started", id=item.id, kind=kind, data=data)
-        self._sample(item)
+        if machine is None:
+            self._sample(item)
+        return item
 
     def stop(self, item):
         if self.operations.pop(item.id, None) is not None:
@@ -308,7 +407,9 @@ class EventRuntime(_Commands):
         elapsed = self.now - item.start
         finished = item.duration is not None and elapsed >= item.duration
         progress = 1.0 if finished or not item.duration else elapsed / item.duration
-        if item.kind == "tween":
+        if item.kind == "states":
+            self.follow(item)
+        elif item.kind == "tween":
             rate = ease(data["ease"], progress)
 
             def between(start, end):

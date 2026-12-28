@@ -12,8 +12,9 @@ from PySide6.QtWidgets import (
 from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, value
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
-from .tips import put, put_choice, put_inside
+from .tips import put, put_choice, put_inside, put_seconds
 
+FRAMES = "フレーム"
 EMPTY = "（選んでください）"
 
 
@@ -37,9 +38,9 @@ def combo(options, current, changed):
     """options は [(値, 表示)] か [(値, 表示, 説明)]。今の値が候補になければ、その値も示す。"""
     box = _guard(QComboBox())
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    if current in (None, ""):
+    if current in (None, "") and "" not in [item for item, *_ in options]:
         box.addItem(EMPTY, "")
-    elif current not in [item for item, *_ in options]:
+    elif current not in (None, "") and current not in [item for item, *_ in options]:
         box.addItem(f"{current}（見つかりません）", current)
     for item, text, *tip in options:
         box.addItem(text, item)
@@ -122,6 +123,8 @@ class RowForm(QWidget):
                 put_choice(widget, parameter.description)
             else:
                 put_inside(widget, parameter.description, "「現在の値から始める」を選んでいます")
+            if parameter.unit == FRAMES:
+                put_seconds(widget, parameter.description)
             self.controls[parameter.name] = widget
         if command:
             self._show_timing()
@@ -204,7 +207,28 @@ class RowForm(QWidget):
         return combo(self.choices(parameter.type, parameter, self.row), current,
                      lambda item: self._send(parameter.name, item, True))
 
-    _asset = _animation = _instance = _label = _script = _effect = _reference
+    _asset = _animation = _instance = _label = _script = _effect = _state = _animationEvent = _reference
+
+    def _parent(self, parameter, current, dependent, initial):
+        """選び直すと、型が dependent の値を決め直す選択欄。initial は、新しい行から初めの値を返す関数。"""
+        def send(item):
+            row = {**self.row, "parameters": {**self.row["parameters"], parameter.name: item}}
+            changes = {parameter.name: item, **{other.name: initial(row) for other in COMMANDS[self.row["command"]].parameters
+                                                if other.type == dependent}}
+            QTimer.singleShot(0, self, lambda: self.changed.emit(changes, True))
+        return combo(self.choices(parameter.type, parameter, self.row), current, send)
+
+    def _stateGroup(self, parameter, current):
+        return self._parent(parameter, current, "state", lambda row: "")
+
+    def _stateParameter(self, parameter, current):
+        return self._parent(parameter, current, "stateValue", lambda row: True if self.choices("stateValue", None, row) else 0)
+
+    def _stateValue(self, parameter, current):
+        """候補がなければ、数値の欄とする。"""
+        if options := self.choices(parameter.type, parameter, self.row):
+            return combo(options, current, lambda item: self._send(parameter.name, item))
+        return number(current, -1000000, 1000000, 3, "", lambda item: self._send(parameter.name, item))
 
     def _text(self, parameter, current):
         box = QLineEdit(str(current))

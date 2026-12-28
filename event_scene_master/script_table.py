@@ -16,12 +16,14 @@ LABEL, COMMAND, PARAMETERS, MEMO = range(4)
 HEADERS = "ラベル", "命令", "入力パラメータ", "メモ"
 PARTS = Qt.ItemDataRole.UserRole
 MISSING = "（未設定）"
+# 保存データには ID を入れ、画面には素材の制作ツールで付けた名前を示す型
+TITLED = {"animation", "stateGroup", "state", "stateParameter"}
 
 
-def summary(row, names, effects, animations=lambda instance: {}):
+def summary(row, names, effects, titled=lambda kind, row: {}):
     """入力値の要約。[(項目名, 表示名, 値)]。既定値のままの、省いても分かるものは除く。
 
-    animations は、インスタンス名から、アニメーションの {ID: 表示名} を返す関数。
+    titled は、型と行から、素材で決まる値の {ID: 表示名} を返す関数。
     """
     command = COMMANDS.get(row["command"])
     if command is None:
@@ -32,8 +34,8 @@ def summary(row, names, effects, animations=lambda instance: {}):
         blank = item is None or item == "" or item == []
         if blank and not parameter.required or not blank and item == parameter.default and not parameter.always_shown:
             continue
-        if parameter.type == "animation" and isinstance(item, str):
-            item = animations(row["parameters"].get("instance", "")).get(item, item)
+        if parameter.type in TITLED and isinstance(item, str):
+            item = titled(parameter.type, row).get(item, item)
         parts.append((parameter.name, names.parameter(parameter.name),
                       MISSING if blank else _text(parameter, item, names, effects)))
     known = {parameter.name for parameter in command.parameters}
@@ -43,6 +45,8 @@ def summary(row, names, effects, animations=lambda instance: {}):
 def _text(parameter, item, names, effects):
     if parameter.type == "bool":
         return "する" if item is True else "しない"
+    if parameter.type == "stateValue" and type(item) is bool:
+        return "オン" if item else "オフ"
     if parameter.type == "choice":
         return names.option(parameter.name, item)
     if parameter.type == "effect":
@@ -51,7 +55,8 @@ def _text(parameter, item, names, effects):
         return " / ".join(f"{part.get('text', '')} → {part.get('label', '')}" for part in item if isinstance(part, dict))
     if isinstance(item, list):
         return ", ".join(map(str, item))
-    return " ".join(str(item).splitlines()) + (f" {parameter.unit}" if parameter.unit else "")
+    note = f"（{parameter.negative}）" if parameter.negative and isinstance(item, (int, float)) and item < 0 else ""
+    return " ".join(str(item).splitlines()) + (f" {parameter.unit}" if parameter.unit else "") + note
 
 
 class ScriptModel(QAbstractTableModel):
@@ -62,14 +67,14 @@ class ScriptModel(QAbstractTableModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.rows, self.problems, self.names, self.effects, self.animations = [], {}, None, {}, None
+        self.rows, self.problems, self.names, self.effects, self.titled = [], {}, None, {}, None
 
-    def show(self, rows, problems, names, effects, animations):
+    def show(self, rows, problems, names, effects, titled):
         """problems は {行: [問題]}。行の数が同じなら、選択を保ったまま描き直す。"""
         same = len(rows) == len(self.rows)
         if not same:
             self.beginResetModel()
-        self.rows, self.problems, self.names, self.effects, self.animations = rows, problems, names, effects, animations
+        self.rows, self.problems, self.names, self.effects, self.titled = rows, problems, names, effects, titled
         if not same:
             self.endResetModel()
         elif rows:
@@ -106,7 +111,7 @@ class ScriptModel(QAbstractTableModel):
         return (row.get("label", ""), self.names.command(row["command"]), "", row.get("memo", ""))[column]
 
     def _summary(self, row):
-        return summary(row, self.names, self.effects, self.animations)
+        return summary(row, self.names, self.effects, self.titled)
 
     def flags(self, index):
         flags = super().flags(index)

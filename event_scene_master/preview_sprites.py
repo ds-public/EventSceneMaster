@@ -1,6 +1,5 @@
 """SpriteMaster の素材（Elements と Atlas）の読み込みと、複合スプライトの姿勢の計算と描画。"""
 
-from bisect import bisect_right
 import json
 from math import floor
 from pathlib import Path
@@ -9,51 +8,16 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QBitmap, QImage, QPainter, QRegion, QTransform
 
 from .assets import described, local_file
-from .easing import ease
+from .motion import Motions
 from .runtime import PlaybackError
 from .script import rgba
+from .state_machine import StateData, read_groups
 
 
-_CONTINUOUS = {"position", "rotation", "scale", "color", "size"}
 DEFAULTS = {"position": {"x": 0, "y": 0}, "anchor": {"x": 0.5, "y": 0.5},
             "pivot": {"x": 0.5, "y": 0.5}, "size": {"width": 0, "height": 0},
             "scale": 1, "rotation": 0, "visible": True, "priority": 0,
             "flipX": False, "flipY": False, "color": "#FFFFFFFF"}
-
-
-def _key_value(prop, key):
-    if prop in {"position", "size"}:
-        return {axis: key[axis] for axis in ("x", "y") if axis in key} if prop == "position" else {
-            axis: key[axis] for axis in ("width", "height")}
-    return key["value"]
-
-
-def sample(prop, keys, initial, frame):
-    index = bisect_right(keys, frame, key=lambda key: key["frame"])
-    prior = keys[index - 1] if index else None
-    start = _key_value(prop, prior) if prior is not None else initial
-    time = prior["frame"] if prior is not None else 0
-    if index == len(keys) or prop not in _CONTINUOUS or frame == time:
-        return start
-    key = keys[index]
-    end = _key_value(prop, key)
-    factor = ease(key.get("ease", "Step" if prop == "size" else "Linear"),
-                  (frame - time) / (key["frame"] - time))
-    if prop == "rotation":
-        delta = end - start
-        direction = key.get("direction", 0)
-        if direction:
-            delta = direction * (360 * (abs(delta) // 360) + (delta * direction) % 360)
-        elif 180 < abs(delta) < 360:
-            delta -= 360 if delta > 0 else -360
-        return start + delta * factor
-    if prop == "color":
-        channels = [round(max(0, min(255, a + (b - a) * factor))) for a, b in zip(rgba(start), rgba(end))]
-        return f"#{channels[3]:02X}{channels[0]:02X}{channels[1]:02X}{channels[2]:02X}"
-    if isinstance(start, dict):
-        values = {axis: value + (end[axis] - value) * factor for axis, value in start.items()}
-        return {axis: max(0, value) for axis, value in values.items()} if prop == "size" else values
-    return max(0, start + (end - start) * factor)
 
 
 def snapped(transform):
@@ -69,12 +33,14 @@ class SpriteAsset:
 
     def __init__(self, path):
         path = Path(path)
+        self.folder = path.parent
         self.definition = json.loads(path.read_bytes())
         if self.definition.get("type") != self.TYPE or self.definition.get("formatVersion") != 2:
             raise PlaybackError("unsupported_asset", f"{self.LABEL}（形式版 2）ではありません: {path}")
         self.elements = self.definition["elements"]
         self.images = {}
         self.animations = {}
+        self.events = {}
         self.about = {}
         self._tints = {}
         self._solid = {}
@@ -86,6 +52,7 @@ class SpriteAsset:
                           *(key["frame"] for track in tracks.values() for field, keys in track.items()
                             if field != "elementId" for key in keys)])
             self.about[source.stem] = described(data)
+            self.events[source.stem] = data.get("events", [])
             self.animations[source.stem] = (data.get("durationFrames", extent), tracks)
             images |= {key["value"] for track in tracks.values() for key in track.get("image", []) if key["value"]}
         if "atlas_image" not in self.definition:
@@ -148,25 +115,21 @@ class CompositeSprite(SpriteAsset):
             raise PlaybackError("unknown_animation", f"アニメーション「{name}」がありません")
         return self.animations[name][0] / 60
 
+    def states(self):
+        """アニメーションの切り替え方。"""
+        try:
+            groups = read_groups(self.folder)
+        except (ValueError, KeyError, OSError) as error:
+            raise PlaybackError("invalid_states", f"アニメーションの切り替え方を読み込めません: {error}") from error
+        return StateData(groups, {name: length for name, (length, _) in self.animations.items()}, self.events)
+
     @property
     def additive(self):
         return self.definition.get("blendMode") == "Additive"
 
-    def _elements_at(self, animations):
-        layers = []
-        for name, frame in animations:
-            duration, tracks = self.animations[name]
-            layers.append((tracks, min(frame, duration)))
-        result = []
-        for item in self.elements:
-            base = {**DEFAULTS, **item}
-            pose = dict(base)
-            for tracks, frame in layers:
-                for field, keys in tracks.get(item["id"], {}).items():
-                    if field != "elementId" and keys:
-                        pose[field] = sample(field, keys, base.get(field), frame)
-            result.append(pose)
-        return result
+    def _elements_at(self, motions, now):
+        bases = [{**DEFAULTS, **item} for item in self.elements]
+        return [motions.pose(item["id"], item, now) for item in bases] if motions else bases
 
     def _origin(self):
         """最初のルートの、基本姿勢の位置。"""
@@ -216,8 +179,8 @@ class CompositeSprite(SpriteAsset):
             tasks.append((item, parent, matrix, True))
             tasks.extend((child, item, matrix, False) for child in reversed(branch) if child["priority"] < 0)
 
-    def paint(self, painter, pose, animations=(), snap=False):
-        """position（既定は原点）に描く。animations は (名前, フレーム) を、弱い順に並べる。
+    def paint(self, painter, pose, motions=None, now=0, snap=False):
+        """position（既定は原点）に描く。motions は、時刻 now での動き。
 
         snap は、SpriteMaster のプレビューと同じく、要素の位置を整数のピクセルに揃えるか。
         """
@@ -235,7 +198,7 @@ class CompositeSprite(SpriteAsset):
             if self.additive:
                 destination.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             destination.setOpacity(1 if group else opacity)
-            for item, transform in self._placed(self._elements_at(animations), self._outer(pose)):
+            for item, transform in self._placed(self._elements_at(motions, now), self._outer(pose)):
                 destination.save()
                 destination.setWorldTransform(snapped(transform) if snap else transform, True)
                 self.draw(destination, item["image"], (item["size"]["width"], item["size"]["height"]), item["pivot"],
@@ -254,19 +217,21 @@ class CompositeSprite(SpriteAsset):
             painter.drawImage(0, 0, layer)
             painter.restore()
 
-    def paint_still(self, painter, animations=()):
+    def paint_still(self, painter, motions=None, now=0):
         """SpriteMaster のプレビューと同じ位置に描く。"""
-        self.paint(painter, {"position": self._origin()}, animations, snap=True)
+        self.paint(painter, {"position": self._origin()}, motions, now, snap=True)
 
     def area(self):
         """基本姿勢とすべてのアニメーションで、絵が届く範囲。途中の時刻を抜き出して調べる。"""
         found = QRectF()
-        moments = [()]
+        moments = [(None, 0)]
         for name, (duration, _) in self.animations.items():
             count = max(1, min(40, round(duration / 3)))
-            moments += [((name, duration * step / count),) for step in range(count + 1)]
-        for animations in moments:
-            for item, transform in self._placed(self._elements_at(animations), QTransform()):
+            motions = Motions(self.animations)
+            motions.play(0, name, False, 0, 0)
+            moments += [(motions, duration / 60 * step / count) for step in range(count + 1)]
+        for moment in moments:
+            for item, transform in self._placed(self._elements_at(*moment), QTransform()):
                 size = item["size"]["width"], item["size"]["height"]
                 found |= snapped(transform).mapRect(self.solid(item["image"], size, item["pivot"]))
         return found

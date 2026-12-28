@@ -211,6 +211,44 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.rows[2]["parameters"]["to"], 1)
         self.assertEqual(self.editor._problems, [])
 
+    def test_state_fields(self):
+        """グループやパラメータを選び直すと、合わなくなる値を決め直す。"""
+        layer = {"layer": 0, "initial": "Stand", "transitions": [],
+                 "states": [{"id": "Stand", "name": "立つ", "animation": "Blink", "x": 0, "y": 0}]}
+        (self.root / "Sprites/Actor/Animation.json").write_text(json.dumps({"type": "AnimationStates", "formatVersion": 1, "groups": [
+            {"id": "G", "name": "ゲーム用", "layers": [layer], "parameters": [
+                {"id": "On", "name": "動く", "type": "Bool"}, {"id": "Speed", "name": "速さ", "type": "Number"}]},
+            {"id": "H", "layers": [], "parameters": []}]}), encoding="utf-8")
+
+        def options(name):
+            box = self.editor._form.controls[name]
+            return [(box.itemText(index), box.itemData(index)) for index in range(box.count())]
+
+        def choose(name, item):
+            box = self.editor._form.controls[name]
+            box.setCurrentIndex(box.findData(item))
+            box.activated.emit(box.currentIndex())
+            self.app.processEvents()
+
+        self.add("AddSprite", asset="actor", instance="a")
+        self.add("PlayState", instance="a", group="G", state="Stand")
+        self.assertEqual(self.editor._problems, [])
+        self.assertEqual(options("group"), [("H", "H"), ("ゲーム用", "G")])
+        self.assertEqual(options("state"), [("最初のステート", ""), ("立つ", "Stand")])
+        choose("group", "H")
+        self.assertEqual([self.rows[2]["parameters"].get(name, "") for name in ("group", "state")], ["H", ""])
+        self.add("SetParameter", instance="a", parameter="On")
+        self.assertEqual(options("value"), [("オン", True), ("オフ", False)])
+        choose("value", False)
+        self.assertIs(self.rows[3]["parameters"]["value"], False)
+        choose("parameter", "Speed")
+        self.assertEqual(self.rows[3]["parameters"]["value"], 0)
+        self.editor._form.controls["value"].setValue(2.5)
+        self.assertEqual(self.rows[3]["parameters"]["value"], 2.5)
+        choose("parameter", "On")
+        self.assertIs(self.rows[3]["parameters"]["value"], True)
+        self.assertEqual(self.editor._problems, [])
+
     def test_labels_and_problems(self):
         self.add("Goto", label="台詞")
         model = self.editor.table.script
@@ -290,6 +328,8 @@ class Editor(unittest.TestCase):
         self.editor.play_button.click()
         preview = self.editor._preview
         preview.timer.stop()
+        # 編集画面に属する独立した窓なら、編集画面の裏に回らない
+        self.assertTrue(preview.isWindow() and preview.parent() is self.editor)
         self.assertIn("名", preview.result_text.text())
         self.wait_until(lambda: self.editor.table.chosen() == [0])
         preview._snapshot["shared"]["previewValues"].clear()

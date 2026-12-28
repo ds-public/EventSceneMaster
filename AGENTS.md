@@ -2,7 +2,7 @@
 
 EventSceneMaster は、ゲームのイベントシーンのスクリプトを作成するためのツールの開発プロジェクトである。文書は `documents/` に置き、一覧は [documents/README.md](documents/README.md) にある。
 
-実装時は [仕様書](documents/02-Specification.md) と [イベント命令](documents/06-EventCommands.md) を参照する。
+実装時は [仕様書](documents/02-Specification.md) と [イベント命令](documents/06-EventCommands.md) を参照する。複合スプライトの動きは [アニメーションの再生](documents/07-AnimationPlayback.md) に従う。
 
 ## 基本方針
 
