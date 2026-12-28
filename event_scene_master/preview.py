@@ -288,10 +288,10 @@ class PreviewCanvas(QWidget):
                 painter.drawText(guide, Qt.AlignmentFlag.AlignCenter, "Enter")
             painter.restore()
         if self.choices:
-            # 問いかけの文があれば、その上に収める
+            # 問いかけの文があれば、その上に収める。中ほどに立つ人物の顔を隠さないよう、上端に寄せる
             room = height * (.64 if self.message is not None else 1)
             line = min(max(20, height // 8), (room - margin) / len(self.choices))
-            top = (room - line * len(self.choices)) / 2
+            top = margin if self.message is not None else (room - line * len(self.choices)) / 2
             for index, choice in enumerate(self.choices):
                 box = QRectF(width * .15, top + index * line, width * .7, max(1.0, line - 2))
                 self._buttons.append((box, index))
