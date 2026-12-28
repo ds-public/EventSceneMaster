@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
+    QListWidgetItem, QMenu, QMenuBar, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabBar, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -27,13 +27,15 @@ from .preview import PreviewWindow, show_in_work_area
 from .preview_audio import QtAudio
 from .project_file import read_project
 from .qt_dialogs import FileDialog
-from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, Checker, added_instance, check_row, first_script, script_role
+from .script import (
+    DEFAULT_RESOLUTION, MAX_RESOLUTION, SCRIPT_VERSION, Checker, added_instance, check_script, first_script, script_role,
+)
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
 from .theme import THEME, THEMES, application, colors, current_theme, restore_theme, set_theme
-from .tips import SETTING, SWITCH, Tips, put, put_borders, put_menu_bar, put_tabs, restore_tips, watch
+from .tips import SETTING, SWITCH, Tips, put, put_borders, put_menu, put_menu_bar, put_tabs, restore_tips, watch
 
 
 ITEM = Qt.ItemDataRole.UserRole
@@ -68,6 +70,8 @@ class EditorWindow(QWidget):
         self.revision = None
         self.active_id = None
         self.locked = self._syncing = self._polling = self._loaded = False
+        # 入力欄で、利用者が開閉した項目
+        self._folds = {}
         self._form = self._preview = self._snapshot = self._running = self._preview_place = None
         self.preview_zoom = 0
         self._problems = []
@@ -201,12 +205,13 @@ class EditorWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         layout.addLayout(row)
-        up, down = lambda: self.move_rows(-1), lambda: self.move_rows(1)
+        self.moves = up, down = lambda: self.move_rows(-1), lambda: self.move_rows(1)
         items = (("命令を追加", self.add_row, "Insert", "命令を選び、選んでいる行の下に加えます", "スクリプトがありません"),
                  ("削除", self.remove_rows, "Delete", "選んでいる行を消します", NOT_CHOSEN), None,
                  ("上へ", up, "Alt + ↑", "選んでいる行を 1 つ上へ移します", NOT_CHOSEN),
                  ("下へ", down, "Alt + ↓", "選んでいる行を 1 つ下へ移します", NOT_CHOSEN), None,
                  ("コピー", self.copy_rows, "Ctrl + C", "選んでいる行をコピーします", NOT_CHOSEN),
+                 ("切り取り", self.cut_rows, "Ctrl + X", "選んでいる行をコピーして消します", NOT_CHOSEN),
                  ("貼り付け", self.paste_rows, "Ctrl + V", "コピーした行を、選んでいる行の下に加えます"), None,
                  ("元に戻す", self.undo, "Ctrl + Z", "直前の変更を取り消します", "取り消せる変更がありません"),
                  ("やり直し", self.redo, "Ctrl + Y", "取り消した変更を、もう一度行います", "取り消した変更がありません"))
@@ -219,6 +224,8 @@ class EditorWindow(QWidget):
         self.table.script.memo_edited.connect(self._memo_edited)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._selection_changed())
         self.table.parameter_clicked.connect(lambda _, name: self._form and self._form.focus(name))
+        self.table.rows_dropped.connect(self.drop_rows)
+        self.table.menu_requested.connect(self.open_row_menu)
         layout.addWidget(self.table)
         for _, action, key, *_ in (item for item in items if item):
             shortcut = QShortcut(QKeySequence(key.replace(" ", "").replace("↑", "Up").replace("↓", "Down")), self.table)
@@ -505,7 +512,7 @@ class EditorWindow(QWidget):
         self.row_buttons[self.undo].setEnabled(document.can_undo)
         self.row_buttons[self.redo].setEnabled(document.can_redo)
         self.row_buttons[self.add_row].setEnabled(self.active_id is not None)
-        for button in list(self.row_buttons.values())[1:5]:
+        for button in (self.row_buttons[action] for action in (self.remove_rows, *self.moves, self.copy_rows, self.cut_rows)):
             button.setEnabled(chosen)
         self.save_button.setEnabled(document.dirty)
         self.play_button.setEnabled(self.active_id is not None)
@@ -581,7 +588,7 @@ class EditorWindow(QWidget):
             self.scroll.setWidget(QLabel(text, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True))
             return
         row = self.rows[self._form_row]
-        self._form = RowForm(row, self.names, self._choices)
+        self._form = RowForm(row, self.names, self._choices, self._folds)
         self._form.show_problems([item for item in self._problems if item.script == self.active_id and item.row == self._form_row])
         self._form.changed.connect(self._field_changed)
         self._form.replace_requested.connect(self.replace_command)
@@ -643,14 +650,18 @@ class EditorWindow(QWidget):
             if self._form is not None and self._form.controls:
                 self._form.focus(next(iter(self._form.controls)))
 
-    def _insert(self, rows):
+    def _insert(self, rows, index=None):
+        """rows を index の行の前に加える。省くと、選んでいる行の下に加える。"""
         chosen = self.table.chosen()
-        index = chosen[-1] + 1 if chosen else len(self.rows)
+        if index is None:
+            index = chosen[-1] + 1 if chosen else len(self.rows)
         self.document.insert_rows(self.active_id, index, rows)
         self.refresh(list(range(index, index + len(rows))))
 
-    def replace_command(self):
-        command, index = self._pick_command("別の命令に変える"), self._form_row
+    def replace_command(self, index=None):
+        """命令を選び直す。index を省くと、入力欄を出している行とする。"""
+        index = self._form_row if index is None else index
+        command = self._pick_command(f"別の命令に変える（{index + 1} 行目）")
         if not command or command == self.rows[index]["command"]:
             return
         row, new = self.rows[index], COMMANDS[command]
@@ -662,10 +673,25 @@ class EditorWindow(QWidget):
         self.document.set_row(self.active_id, index, {**row, "command": command, "parameters": kept})
         self.refresh()
 
-    def remove_rows(self):
-        if chosen := self.table.chosen():
-            self.document.remove_rows(self.active_id, chosen)
-            self.refresh([min(chosen[0], len(self.rows) - 1)] if self.rows else [])
+    def remove_rows(self, rows=None):
+        """rows を消す。省くと、選んでいる行とする。ほかに選んでいる行があれば、その選択を残す。"""
+        chosen = self.table.chosen()
+        if rows := chosen if rows is None else rows:
+            self.document.remove_rows(self.active_id, rows)
+            left = [index - sum(row < index for row in rows) for index in chosen if index not in rows]
+            self.refresh(left or ([min(rows[0], len(self.rows) - 1)] if self.rows else []))
+
+    def cut_rows(self, rows=None):
+        rows = self.table.chosen() if rows is None else rows
+        self.copy_rows(rows)
+        self.remove_rows(rows)
+
+    def drop_rows(self, target):
+        """選んでいる行を、target の行の前へ移す。"""
+        chosen = self.table.chosen()
+        moved = self.document.drop_rows(self.active_id, chosen, target)
+        if moved != chosen:
+            self.refresh(moved)
 
     def move_rows(self, offset):
         chosen = self.table.chosen()
@@ -673,24 +699,81 @@ class EditorWindow(QWidget):
         if moved != chosen:
             self.refresh(moved)
 
-    def copy_rows(self):
-        if chosen := self.table.chosen():
+    def copy_rows(self, rows=None):
+        if chosen := self.table.chosen() if rows is None else rows:
             rows = [self.rows[index] for index in chosen]
-            QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "rows": rows}, ensure_ascii=False, indent="\t"))
+            QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "formatVersion": SCRIPT_VERSION, "rows": rows}, ensure_ascii=False, indent="\t"))
             self.status_line.setText(f"{len(rows)} 行をコピーしました")
 
-    def paste_rows(self):
-        if self.active_id is None:
-            return
+    @staticmethod
+    def _copied():
+        """コピーしてある行。なければ空。"""
         try:
             data = json.loads(QApplication.clipboard().text())
-            if data["type"] != "EventScriptRows" or not data["rows"]:
-                raise ValueError
-            rows = [check_row(row) for row in data["rows"]]
+            if data["type"] != "EventScriptRows":
+                return []
+            # 形式版がないものは、形式版 3 のときにコピーしたもの
+            return check_script({"type": "EventScript", "formatVersion": data.get("formatVersion", 3), "scriptId": "copied",
+                                 "rows": data["rows"]})["rows"]
         except (ValueError, KeyError, TypeError):
+            return []
+
+    def paste_rows(self, index=None):
+        """コピーした行を index の行の前に加える。省くと、選んでいる行の下に加える。"""
+        if self.active_id is None:
+            return
+        rows = self._copied()
+        if not rows:
             self.status_line.setText("貼り付けられる行がありません。行を選んで「コピー」してください")
             return
-        self._insert(rows)
+        self._insert(rows, index)
+
+    def row_menu(self, row, boundary):
+        """(メニュー, {項目: 処理}, 対象の行)。選んでいる行の上で開けば、選んでいるすべての行を対象とする。
+
+        row は開いた場所の行、boundary は近くの境目の下の行で、なければ -1。
+        """
+        chosen, copied = self.table.chosen(), self._copied()
+        rows = chosen if row in chosen else [row] if row >= 0 else []
+        menu, actions = QMenu(self), {}
+
+        def add(text, key, run, tip, reason=""):
+            """reason は、使えないときの理由。"""
+            action = menu.addAction(text + (f"\t{key}" if key else ""))
+            action.setToolTip(f"{tip}\n今は使えません: {reason}" if reason else tip)
+            action.setEnabled(not reason)
+            actions[action] = run
+        count = f"（{len(rows)} 行）" if len(rows) > 1 else ""
+        off = "" if rows else "ここには行がありません"
+        empty = "" if copied else "行をコピーしていません"
+        end = rows[-1] + 1 if rows else len(self.rows)
+        add("コピー" + count, "Ctrl+C", lambda: self.copy_rows(rows), "行をコピーします", off)
+        add("貼り付け", "Ctrl+V", lambda: self.paste_rows(end), f"コピーした {len(copied)} 行を、{f'{end} 行目の下' if end else '先頭'}に加えます"
+            if copied else "コピーした行を、この行の下に加えます", empty)
+        add("切り取り" + count, "Ctrl+X", lambda: self.cut_rows(rows), "行をコピーして消します", off)
+        add("挿入", "", lambda: self.paste_rows(boundary), "コピーした行を、線で示した境目に加えます",
+            empty or ("" if boundary >= 0 else "行と行の境目の近くで、メニューを開いてください"))
+        add("削除" + count, "Delete", lambda: self.remove_rows(rows), "行を消します。コピーはしません", off)
+        menu.addSeparator()
+        add(f"別の命令に変更…（{row + 1} 行目）" if count else "別の命令に変更…", "", lambda: self.replace_command(row),
+            "メニューを開いた行の命令を選び直します。同じ項目の値は残します", "" if row >= 0 else off or "ここには行がありません")
+        put_menu(menu, {})
+        return menu, actions, rows
+
+    @staticmethod
+    def _pick_action(menu, place):
+        return menu.exec(place)
+
+    def open_row_menu(self, row, boundary, place):
+        if self.active_id is None:
+            return
+        menu, actions, rows = self.row_menu(row, boundary)
+        self.table.mark(rows, boundary if self._copied() else -1)
+        action = self._pick_action(menu, place)
+        self.table.mark()
+        menu.deleteLater()
+        if action is not None:
+            actions[action]()
 
     def undo(self):
         self._travel(self.document.undo)

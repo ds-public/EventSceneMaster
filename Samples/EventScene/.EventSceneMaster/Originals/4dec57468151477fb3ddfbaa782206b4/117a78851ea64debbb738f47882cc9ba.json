@@ -1,0 +1,237 @@
+{
+	"type": "EventScript",
+	"formatVersion": 4,
+	"scriptId": "確認: パーティクル",
+	"rows": [
+		{
+			"label": "",
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"label": "",
+			"command": "AddParticle",
+			"parameters": {
+				"asset": "たき火",
+				"instance": "たき火",
+				"y": 150,
+				"scale": 2
+			},
+			"memo": "置くだけでは、何も出ない"
+		},
+		{
+			"label": "",
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "たき火",
+				"behavior": "Burn"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "繰り返す挙動：たき火が燃え続ける"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "たき火",
+				"behavior": "Smolder"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "挙動の切り替え：出ている炎を残したまま、くすぶりに移る"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "StopParticle",
+			"parameters": {
+				"instance": "たき火",
+				"awaited": true
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": "残っている煙が消えるまで"
+		},
+		{
+			"label": "",
+			"command": "RemoveSprite",
+			"parameters": {
+				"instance": "たき火"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "停止：出すのをやめ、残りが消えるまで待つ"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "AddParticle",
+			"parameters": {
+				"asset": "火花",
+				"instance": "火花",
+				"y": 220,
+				"scale": 2
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "火花",
+				"behavior": "Burst"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "PlaySe",
+			"parameters": {
+				"asset": "爆発"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": "最後の火花が消えるまで"
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "1 回だけの挙動：火花が飛び散る"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "AddParticle",
+			"parameters": {
+				"asset": "木の葉",
+				"instance": "葉",
+				"x": -240,
+				"y": 190
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "葉",
+				"behavior": "Trail"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "Tween",
+			"parameters": {
+				"instance": "葉",
+				"position": {
+					"to": [
+						240,
+						250
+					]
+				},
+				"duration": 2,
+				"ease": "InOutSine"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "StopParticle",
+			"parameters": {
+				"instance": "葉",
+				"awaited": true
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "Tween で動かす：通った跡に、葉が残る"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "AddParticle",
+			"parameters": {
+				"asset": "木の葉",
+				"instance": "風",
+				"y": 180
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "PlayParticle",
+			"parameters": {
+				"instance": "風",
+				"behavior": "Gust"
+			},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"label": "",
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "画面全体：突風が吹き抜ける"
+			},
+			"memo": ""
+		}
+	]
+}

@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QRect, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt, QTimer
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox, QSpinBox
 
@@ -21,7 +22,7 @@ from event_scene_master.backup import read_backup
 from event_scene_master.editor import EditorWindow, _chosen_interval
 from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings
 from event_scene_master.preview import show_in_work_area
-from event_scene_master.script_table import LABEL, MEMO, CommandPicker
+from event_scene_master.script_table import LABEL, MEMO, PARTS, CommandPicker
 from event_scene_master.storage import ProjectStore
 from event_scene_master.system_folder import VARIABLE
 from event_scene_master.theme import colors
@@ -203,14 +204,37 @@ class Editor(unittest.TestCase):
         choices.setCurrentIndex(1)
         choices.activated.emit(1)
         self.wait_until(lambda: self.rows[2]["parameters"].get("instance") == "a")
-        # 項目を変えると、終了値の形も変わる
-        kinds = self.editor._form.controls["property"]
-        kinds.setCurrentIndex(kinds.findData("alpha"))
-        kinds.activated.emit(kinds.currentIndex())
-        self.wait_until(lambda: self.rows[2]["parameters"].get("to") == 1)
-        self.editor._form.controls["to"].setValue(5)
-        self.assertEqual(self.rows[2]["parameters"]["to"], 1)
+        self.assertEqual([item.message for item in self.editor._problems], ["変える項目を、1 つ以上選んでください"])
+        # 4 項目とも一度に示し、選んだ項目だけを保存する
+        fields = {name: self.editor._form.controls[name] for name in ("position", "rotation", "scale", "alpha")}
+        self.assertTrue(all(field.isVisible() and field.body.isHidden() for field in fields.values()))
+        fields["alpha"].use.click()
+        self.assertEqual(self.rows[2]["parameters"]["alpha"], {"to": 1})
+        self.assertFalse(fields["alpha"].body.isHidden())
+        self.assertTrue(fields["alpha"].start.isHidden())
+        fields["alpha"].now.click()
+        self.assertFalse(fields["alpha"].start.isHidden())
+        fields["alpha"].start.setValue(.25)
+        fields["alpha"].end.setValue(5)
+        fields["position"].use.click()
+        fields["position"]._ends[1].setValue(-30)
+        self.assertEqual(self.rows[2]["parameters"], {"instance": "a", "alpha": {"from": .25, "to": 1}, "position": {"to": [0, -30]}})
         self.assertEqual(self.editor._problems, [])
+        # 折りたたんでも値が分かり、表には動かす項目だけを示す。開き方は、行を選び直しても残る
+        fields["alpha"].arrow.click()
+        self.assertEqual((fields["alpha"].text.text(), fields["alpha"].body.isHidden()), ("0.25 → 1", True))
+        table = self.editor.table
+        self.assertEqual([name for name, *_ in table.script.data(table.script.index(2, 2), PARTS)], ["instance", "position", "alpha", "duration"])
+        table.choose([1])
+        table.choose([2])
+        fields = self.editor._form.controls
+        self.assertEqual([fields[name].body.isHidden() for name in ("position", "rotation", "alpha")], [False, True, True])
+        fields["position"].use.click()
+        self.assertNotIn("position", self.rows[2]["parameters"])
+        fields["position"].use.click()
+        self.assertEqual(self.rows[2]["parameters"]["position"], {"to": [0, -30]}, "外した後も、入力した値を覚えている")
+        self.editor._form.focus("alpha")
+        self.assertFalse(fields["alpha"].body.isHidden())
 
     def test_state_fields(self):
         """グループやパラメータを選び直すと、合わなくなる値を決め直す。"""
@@ -294,6 +318,102 @@ class Editor(unittest.TestCase):
         self.assertEqual(len(self.rows), 2)
         QTest.keyClick(editor.table, Qt.Key.Key_Delete)
         self.assertEqual(len(self.rows), 1)
+
+    def mouse(self, kind, row, part=.5, button=Qt.MouseButton.NoButton, held=Qt.MouseButton.NoButton):
+        """row 行目の、上から part の割合の位置で、マウスを操作する。"""
+        table = self.editor.table
+        place = QPointF(300, table.rowViewportPosition(row) + table.rowHeight(row) * part)
+        view = table.viewport()
+        QApplication.sendEvent(view, QMouseEvent(kind, place, QPointF(view.mapToGlobal(place)), button, held, Qt.KeyboardModifier.NoModifier))
+
+    def drag(self, button, start, end, part=.5):
+        kind = QEvent.Type
+        self.mouse(kind.MouseButtonPress, start, .5, button, button)
+        for row in (start, end, end):
+            self.mouse(kind.MouseMove, row, part, held=button)
+        self.mouse(kind.MouseButtonRelease, end, part, button)
+
+    def commands(self):
+        return [item["command"] for item in self.rows]
+
+    def fill_rows(self):
+        self.editor.document.set_rows("opening", [row(name) for name in ("Wait", "WaitAll", "Return", "StopBgm", "ShowMessage")])
+        self.editor.refresh([0])
+
+    def test_left_drag_moves_rows(self):
+        self.fill_rows()
+        table, left = self.editor.table, Qt.MouseButton.LeftButton
+        self.drag(left, 0, 2, .9)
+        self.assertEqual((self.commands(), table.chosen()), (["WaitAll", "Return", "Wait", "StopBgm", "ShowMessage"], [2]))
+        # 選んでいる行を引くと、まとめて移る
+        table.choose([1, 2])
+        self.drag(left, 2, 0, .1)
+        self.assertEqual((self.commands(), table.chosen()), (["Return", "Wait", "WaitAll", "StopBgm", "ShowMessage"], [0, 1]))
+        state = self.editor.document.state
+        self.drag(left, 3, 3, .9)
+        self.assertIs(self.editor.document.state, state, "場所が変わらなければ、何もしない")
+        self.mouse(QEvent.Type.MouseButtonPress, 0, .5, left, left)
+        for target in (0, 3, 3):
+            self.mouse(QEvent.Type.MouseMove, target, held=left)
+        self.assertTrue(table._moving and table._boundary >= 0)
+        QTest.keyClick(table, Qt.Key.Key_Escape)
+        self.mouse(QEvent.Type.MouseButtonRelease, 3, .5, left)
+        self.assertIs(self.editor.document.state, state, "Esc でやめる")
+
+    def test_right_button_asks_a_menu_or_selects_a_range(self):
+        self.fill_rows()
+        table, right, asked = self.editor.table, Qt.MouseButton.RightButton, []
+        table.menu_requested.disconnect()
+        table.menu_requested.connect(lambda row, boundary, _: asked.append((row, boundary)))
+        for target, part in ((3, .5), (3, .1), (3, .95)):
+            self.mouse(QEvent.Type.MouseButtonPress, target, part, right, right)
+            self.mouse(QEvent.Type.MouseButtonRelease, target, part, right)
+        self.assertEqual((asked, table.chosen()), ([(3, -1), (3, 3), (3, 4)], [0]), "選択は変わらない")
+        self.drag(right, 3, 1)
+        self.assertEqual((len(asked), table.chosen()), (3, [1, 2, 3]))
+
+    def test_row_menu(self):
+        self.fill_rows()
+        editor, table = self.editor, self.editor.table
+
+        def choose(row, boundary, text):
+            """メニューを開き、text で始まる項目を選ぶ。使えない項目では None を返す。"""
+            def pick(menu, _):
+                action = next(item for item in menu.actions() if item.text().startswith(text))
+                return action if action.isEnabled() else None
+            with patch.object(editor, "_pick_action", pick):
+                editor.open_row_menu(row, boundary, QPoint())
+        QApplication.clipboard().setText("関係のない文")
+        state = editor.document.state
+        choose(3, 3, "貼り付け")
+        choose(3, 3, "挿入")
+        choose(-1, 5, "削除")
+        self.assertIs(editor.document.state, state, "コピーする前と、行のない場所では使えない")
+        # 選んでいない行の上なら、その行だけが対象
+        choose(3, -1, "コピー")
+        self.assertEqual(table.chosen(), [0])
+        choose(1, -1, "挿入")
+        self.assertIs(editor.document.state, state, "境目の近くだけで使える")
+        choose(1, 1, "挿入")
+        self.assertEqual((self.commands(), table.chosen()), (["Wait", "StopBgm", "WaitAll", "Return", "StopBgm", "ShowMessage"], [1]))
+        choose(3, -1, "貼り付け")
+        self.assertEqual((self.commands()[4], table.chosen()), ("StopBgm", [4]))
+        choose(0, -1, "削除")
+        self.assertEqual((self.commands()[0], table.chosen()), ("StopBgm", [3]), "選んでいた行は、選んだままにする")
+        # 選んでいる行の上なら、選んでいるすべてが対象
+        table.choose([0, 1])
+        choose(1, -1, "切り取り")
+        self.assertEqual(self.commands(), ["Return", "StopBgm", "StopBgm", "ShowMessage"])
+        choose(-1, 4, "貼り付け")
+        self.assertEqual((self.commands()[4:], table.chosen()), (["StopBgm", "WaitAll"], [4, 5]))
+        with patch.object(CommandPicker, "exec", lambda picker: picker.choose("Wait") or True):
+            choose(0, -1, "別の命令")
+        self.assertEqual((self.commands()[0], table.chosen()), ("Wait", [4, 5]))
+
+    def test_rows_copied_before_the_form_changed(self):
+        QApplication.clipboard().setText(json.dumps({"type": "EventScriptRows", "rows": [row("Tween", instance="a", property="alpha", to=1)]}))
+        self.editor.paste_rows()
+        self.assertEqual(self.rows[1]["parameters"], {"instance": "a", "alpha": {"to": 1}})
 
     def test_change_command_keeps_common_values(self):
         self.add("PlayAnimation", instance="a", loop=True)

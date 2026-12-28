@@ -10,10 +10,11 @@ import math
 from pathlib import PureWindowsPath
 import re
 
-from .commands import COMMANDS, TWEEN_PROPERTIES, value
+from .commands import COMMANDS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, value
 from .state_machine import fits
 
-SCRIPT_VERSION = 3
+# 読める形式版。以前のものは、読むときに今の形式へ直す
+SCRIPT_VERSION, OLD_VERSIONS = 4, (3,)
 KINDS = ("sprite", "particle", "se", "bgm", "jingle")
 MOTIONS = ("uniform", "center", "edges", "left", "right", "top", "bottom")
 SHAPES = ("rectangle", "circle", "ellipse")
@@ -93,11 +94,11 @@ def write_json(data):
 # --- 形式 ---
 
 def check_script(data):
-    """スクリプトの構造を確かめて返す。命令と項目の内容は problems で調べる。"""
+    """スクリプトの構造を確かめて返す。命令と項目の内容は problems で調べる。以前の形式は、その場で今の形式に直す。"""
     if not isinstance(data, dict):
         fail("invalid_type", "", "スクリプトはオブジェクトで指定してください。")
     if data.get("type") != "EventScript" or type(data.get("formatVersion")) is not int \
-            or data["formatVersion"] != SCRIPT_VERSION:
+            or data["formatVersion"] not in (SCRIPT_VERSION, *OLD_VERSIONS):
         fail("unsupported_version", "/formatVersion",
              f"type は EventScript、formatVersion は {SCRIPT_VERSION} が必要です。以前の形式のスクリプトは読めません。")
     if data.keys() - {"type", "formatVersion", "scriptId", "rows"}:
@@ -110,7 +111,23 @@ def check_script(data):
         fail("invalid_type", "/rows", "rows は配列で指定してください。")
     for index, row in enumerate(data["rows"]):
         check_row(row, f"/rows/{index}")
+    if data["formatVersion"] != SCRIPT_VERSION:
+        for row in data["rows"]:
+            _upgrade_tween(row)
+        data["formatVersion"] = SCRIPT_VERSION
     return data
+
+
+def _upgrade_tween(row):
+    """形式版 3 の Tween（1 行で 1 項目）を、項目ごとに値を持つ形にする。"""
+    parameters = row["parameters"]
+    name = parameters.get("property", "position")
+    if row["command"] != "Tween" or not isinstance(name, str) or name not in TWEEN_PROPERTIES:
+        return
+    start, end = parameters.get("from"), parameters.get("to")
+    item = {"to": TWEEN_DEFAULTS[name] if end is None else end, **({} if start is None else {"from": start})}
+    rest = {key: item for key, item in parameters.items() if key not in ("property", "from", "to", "instance")}
+    row["parameters"] = {**{key: parameters[key] for key in ("instance",) if key in parameters}, name: item, **rest}
 
 
 def check_row(row, path=""):
@@ -301,6 +318,8 @@ class Checker:
         for name in row["parameters"]:
             if command.parameter(name) is None:
                 yield "unknown_parameter", name, f"知らない項目です: {name}"
+        if command.any_of and all(row["parameters"].get(name) is None for name in command.any_of):
+            yield "required", "", "変える項目を、1 つ以上選んでください"
         for parameter in command.parameters:
             item = value(row, parameter)
             blank = item is None or item == "" or item == []
@@ -388,15 +407,16 @@ class Checker:
             return self._invalid("数値で指定してください" if kinds == ["Number"] else "真偽値で指定してください")
         return None
 
-    def _tweenValue(self, item, parameter, row, labels):
-        name = row["parameters"].get("property", "position")
-        if name not in TWEEN_PROPERTIES:
-            return None  # 項目の側で示す
-        low, high, decimals, _ = TWEEN_PROPERTIES[name]
-        items = item if name == "position" else [item]
-        if not isinstance(items, list) or len(items) != (2 if name == "position" else 1) or not all(
-                _in_range(part, low, high, decimals) for part in items):
-            return self._invalid(("横と縦の組を、" if name == "position" else "") + f"{low:g}～{high:g}（小数 {decimals} 桁まで）で指定してください")
+    def _tween(self, item, parameter, row, labels):
+        low, high, decimals, _ = TWEEN_PROPERTIES[parameter.name]
+        pair = parameter.name == "position"
+        if not isinstance(item, dict) or "to" not in item or item.keys() - {"from", "to"}:
+            return self._invalid("to（終了値）と、必要なら from（開始値）で指定してください")
+        for part in item.values():
+            parts = part if pair else [part]
+            if not isinstance(parts, list) or len(parts) != (2 if pair else 1) or not all(
+                    _in_range(one, low, high, decimals) for one in parts):
+                return self._invalid(("横と縦の組を、" if pair else "") + f"{low:g}～{high:g}（小数 {decimals} 桁まで）で指定してください")
         return None
 
     def _choices(self, item, parameter, row, labels):

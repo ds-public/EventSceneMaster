@@ -48,7 +48,7 @@ class Rules(unittest.TestCase):
         actor = row("AddSprite", asset="actor", instance="a")
         self.assertEqual(self.check(ADD, actor, row("PlayParticle", instance="p", behavior="Burst"), row("StopParticle", instance="p"),
                                     *(row(command, instance=name, **values) for name in "ap"
-                                      for command, values in (("Tween", {"to": [0, 0]}), ("RemoveSprite", {})))), [])
+                                      for command, values in (("Tween", {"position": {"to": [0, 0]}}), ("RemoveSprite", {})))), [])
         self.assertEqual(self.check(ADD, actor, row("PlayAnimation", instance="p", animation="x"), row("StopParticle", instance="a"),
                                     row("PlayParticle", instance="p", behavior="ない"), row("AddParticle", asset="actor", instance="b")),
                          [("instance_kind_mismatch", 2), ("instance_kind_mismatch", 3), ("unknown_behavior", 4), ("asset_kind_mismatch", 5)])
@@ -161,7 +161,7 @@ class Playing(unittest.TestCase):
 
     def test_event_draws_moves_and_waits(self):
         window = self.window(behavior("B", emitters=[still(life=.5)]), ADD, row("PlayParticle", instance="p", behavior="B"),
-                             row("Tween", instance="p", to=[50, 100], duration=.2), row("WaitAll"), row("ShowMessage", text="文"))
+                             row("Tween", instance="p", position={"to": [50, 100]}, duration=.2), row("WaitAll"), row("ShowMessage", text="文"))
 
         def color(x):
             return window.canvas.render_frame().pixelColor(192 + x, 216 - 100).name()

@@ -144,14 +144,16 @@ class _Commands:
         self.playing(instance)
         self.block(lambda: not self.passed(instance, event))
 
-    def Tween(self, instance, property, to, duration, ease, awaited, **start):
+    def Tween(self, instance, duration, ease, awaited, **items):
         sprite = self.sprite(instance)
-        begin = start["from"]
-        channel = ("tween", instance, property)
-        # 前の動きを今の位置で止めてから、続きを始める
-        self.stop_channel(channel)
-        self.begin("tween", channel, duration, awaited=awaited, instance=instance, property=property, ease=ease,
-                   start=deepcopy(sprite[property] if begin is None else begin), end=deepcopy(to))
+        for name, item in items.items():
+            if item is None:
+                continue
+            channel = ("tween", instance, name)
+            # 前の動きを今の位置で止めてから、続きを始める
+            self.stop_channel(channel)
+            self.begin("tween", channel, duration, awaited=awaited, instance=instance, property=name, ease=ease,
+                       start=deepcopy(item.get("from", sprite[name])), end=deepcopy(item["to"]))
 
     def PlayParticle(self, instance, behavior, awaited):
         # 終わる時期は、描く側だけが知っているため、media_finished で終わる

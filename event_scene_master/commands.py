@@ -13,8 +13,8 @@ CATEGORIES = MappingProxyType({
 })
 # 項目ごとの値の範囲。(最小, 最大, 小数の桁数, 単位)。position だけは横と縦の 2 つを持つ。
 TWEEN_PROPERTIES = MappingProxyType({
-    "position": (-9999, 9999, 0, "px"), "scale": (0, 100, 3, ""),
-    "rotation": (-36000, 36000, 1, "度"), "alpha": (0, 1, 3, ""),
+    "position": (-9999, 9999, 0, "px"), "rotation": (-36000, 36000, 1, "度"),
+    "scale": (0, 100, 3, ""), "alpha": (0, 1, 3, ""),
 })
 TWEEN_DEFAULTS = MappingProxyType({"position": [0, 0], "scale": 1, "rotation": 0, "alpha": 1})
 # 命令の動き方。(名前, 説明)。表のアイコンと TIPS、CLI の説明に使う
@@ -64,6 +64,8 @@ class Command:
     length: str = ""
     # 真なら、終わらずに繰り返す項目
     endless: str = ""
+    # どれか 1 つは値を決める項目
+    any_of: tuple[str, ...] = ()
 
     def parameter(self, name):
         return next((item for item in self.parameters if item.name == name), None)
@@ -145,13 +147,15 @@ COMMANDS = MappingProxyType({command.id: command for command in (
         timing="parallel", overlap="replace"),
     Command("WaitEvent", "sprite", "「ステート再生」（PlayState）の動きが、アニメーションのイベントを通過するまで待ちます。",
             (_INSTANCE, Parameter("event", "animationEvent", description="待つイベント。アニメーションに付けた名前から選びます")), timing="blocking"),
-    Command("Tween", "sprite", "位置などを、時間をかけて変えます。", (
-        _ANY_INSTANCE, _choice("property", TWEEN_PROPERTIES, "position", "変える項目。選び直すと、開始値と終了値は初期値に戻ります"),
-        Parameter("from", "tweenValue", None, required=False, description="変わり始めの値"),
-        Parameter("to", "tweenValue", None, description="変わり終わりの値"),
-        _seconds("duration", 0.5, "変わり終わるまでの時間", always_shown=True),
-        Parameter("ease", "choice", "Linear", options=EASES, description="変わり方の速さの変化。In は始まり、Out は終わりが緩やかです"), _AWAITED),
-        timing="parallel", length="duration", overlap="replace"),
+    Command("Tween", "sprite", "位置、回転、拡大率、不透明度を、時間をかけて変えます。選んだ項目を、すべて同時に動かします。", (
+        _ANY_INSTANCE,
+        *(Parameter(name, "tween", None, required=False, description=text) for name, text in (
+            ("position", "位置を動かします。右と上が正です"), ("rotation", "回転する角度を変えます"),
+            ("scale", "拡大率を変えます。1 で元の大きさです"), ("alpha", "不透明度を変えます。0 で見えなくなります"))),
+        _seconds("duration", 0.5, "変わり終わるまでの時間。選んだ項目に共通です", always_shown=True),
+        Parameter("ease", "choice", "Linear", options=EASES,
+                  description="変わり方の速さの変化。選んだ項目に共通です。In は始まり、Out は終わりが緩やかです"), _AWAITED),
+        timing="parallel", length="duration", overlap="replace", any_of=tuple(TWEEN_PROPERTIES)),
     Command("AddParticle", "sprite", "パーティクルに名前を付けて置きます。「パーティクル再生」（PlayParticle）を実行するまで、何も出ません。",
             _shown("particle", "パーティクル")),
     Command("PlayParticle", "sprite", "パーティクルの挙動を始めます。前の挙動は粒子を出すのをやめ、出ている粒子は寿命まで残ります。",
@@ -187,14 +191,22 @@ COMMANDS = MappingProxyType({command.id: command for command in (
 def value(row, parameter):
     """行の入力値。省略されていれば既定値。"""
     found = row["parameters"].get(parameter.name, parameter.default)
-    if parameter.type == "tweenValue" and found is None and parameter.required:
-        return TWEEN_DEFAULTS.get(row["parameters"].get("property", "position"))
     return list(found) if isinstance(found, tuple) else found
 
 
 def values(row):
     """知っている命令の、既定値を補った入力値。"""
     return {parameter.name: value(row, parameter) for parameter in COMMANDS[row["command"]].parameters}
+
+
+def tween_text(name, item):
+    """Tween の 1 項目の要約。開始値があれば「開始値 → 終了値」とする。"""
+    if not isinstance(item, dict):
+        return str(item)
+    unit = TWEEN_PROPERTIES[name][3]
+    texts = [", ".join(map(str, part)) if isinstance(part, list) else str(part)
+             for part in (item.get("from"), item.get("to")) if part is not None]
+    return " → ".join(texts) + (f" {unit}" if unit else "")
 
 
 def can_be_awaited(row):
@@ -229,8 +241,10 @@ def describe():
             for key in ("unit", "negative", "options", "kinds"):
                 if getattr(parameter, key):
                     shown[key] = getattr(parameter, key)
-            if parameter.type == "tweenValue":
-                shown["ranges"] = {name: list(limit[:3]) for name, limit in TWEEN_PROPERTIES.items()}
+            if parameter.type == "tween":
+                shown.update(zip(("minimum", "maximum", "decimals", "unit"), TWEEN_PROPERTIES[parameter.name]))
+                item_text = "[横, 縦]" if parameter.name == "position" else "数値"
+                shown["value"] = f'{{"to": {item_text}, "from": {item_text}}}。動かさない項目は省く。from を省くと、実行したときの値から始める'
             item["parameters"].append(shown)
         result.append(item)
     timings = {name: f"{label}。{text}" for name, (label, text) in TIMINGS.items()}

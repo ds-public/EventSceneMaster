@@ -13,8 +13,8 @@ def last(events, kind):
 
 class Runtime(unittest.TestCase):
     def test_tweens_run_together_and_wait_all_waits(self):
-        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1),
-                                  row("Tween", instance="a", property="alpha", from_=0, to=1, duration=2),
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 0]}, duration=1),
+                                  row("Tween", instance="a", alpha={"from": 0, "to": 1}, duration=2),
                                   row("WaitAll"), row("ShowMessage", text="終")))
         engine.advance(0)
         engine.advance(1)
@@ -23,9 +23,24 @@ class Runtime(unittest.TestCase):
         engine.advance(2)
         self.assertEqual(engine.prompt["text"], "終")
 
+    def test_one_tween_moves_every_item_at_once(self):
+        """選んだ項目は同時に動く。ほかの行と同じ項目だけが置き換わる。"""
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 40]}, rotation={"to": 90}, scale={"to": 3},
+                                                alpha={"from": 0, "to": 1}, duration=1),
+                                  row("Tween", instance="a", rotation={"to": 0}, duration=2), row("WaitAll"), row("ShowMessage", text="終")))
+        engine.advance(0)
+        self.assertEqual(len(engine.operations), 4)
+        engine.advance(.5)
+        pose = engine.sprites["a"]
+        self.assertEqual((pose["position"], pose["rotation"], pose["scale"], pose["alpha"]), ([50, 20], 0, 2, .5))
+        engine.advance(1.5)
+        self.assertEqual(len(engine.operations), 1)
+        engine.advance(2)
+        self.assertEqual(engine.prompt["text"], "終")
+
     def test_same_property_is_replaced_from_the_current_value(self):
-        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1), row("Wait", duration=.5),
-                                  row("Tween", instance="a", to=[0, 0], duration=1), row("WaitAll")))
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 0]}, duration=1), row("Wait", duration=.5),
+                                  row("Tween", instance="a", position={"to": [0, 0]}, duration=1), row("WaitAll")))
         for now in (0, .5):
             engine.advance(now)
         self.assertEqual(len(engine.operations), 1)
@@ -33,7 +48,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(engine.sprites["a"]["position"], [25, 0])
 
     def test_overshooting_ease_stays_in_range(self):
-        engine, _ = runner(script("A", ADD, row("Tween", instance="a", property="alpha", from_=0, to=1, duration=1, ease="OutBack"),
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", alpha={"from": 0, "to": 1}, duration=1, ease="OutBack"),
                                   row("WaitAll")))
         for now in (0, .3, .6, .9):
             engine.advance(now)
@@ -76,7 +91,7 @@ class Runtime(unittest.TestCase):
 
     def test_rows_choose_whether_wait_all_waits(self):
         """「待機」で待つと決めたものだけを待つ。音は、再生する側から終わりを受け取る。"""
-        engine, events = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=9, awaited=False),
+        engine, events = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 0]}, duration=9, awaited=False),
                                        row("PlayAnimation", instance="a", animation="Idle", loop=True, awaited=True),
                                        row("PlaySe", asset="音", awaited=True), row("WaitAll"), row("ShowMessage", text="終")))
         engine.advance(0)
@@ -124,7 +139,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual((engine.screen, engine.prompt["text"]), (None, "見えた"))
 
     def test_message_does_not_wait_for_tweens(self):
-        engine, _ = runner(script("A", ADD, row("Tween", instance="a", to=[100, 0], duration=1), row("ShowMessage", text="文", speaker="人")))
+        engine, _ = runner(script("A", ADD, row("Tween", instance="a", position={"to": [100, 0]}, duration=1), row("ShowMessage", text="文", speaker="人")))
         engine.advance(0)
         self.assertEqual((engine.prompt["speaker"], engine.prompt["text"]), ("人", "文"))
         engine.advance(.5)
@@ -145,7 +160,7 @@ class Runtime(unittest.TestCase):
 
     def test_call_return_and_jump_keep_the_state(self):
         engine, _ = runner(script("A", ADD, row("Call", script="B"), row("ShowMessage", text="戻った"), row("Jump", script="C")),
-                           script("B", row("Tween", instance="a", to=[9, 9], duration=0), row("Return"), row("ShowMessage", text="通らない")),
+                           script("B", row("Tween", instance="a", position={"to": [9, 9]}, duration=0), row("Return"), row("ShowMessage", text="通らない")),
                            script("C", row("ShowMessage", text="C")))
         engine.advance(0)
         self.assertEqual((engine.prompt["text"], engine.sprites["a"]["position"]), ("戻った", [9, 9]))

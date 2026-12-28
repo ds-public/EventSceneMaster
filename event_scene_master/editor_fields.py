@@ -6,10 +6,10 @@
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-    QVBoxLayout, QWidget,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
-from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, value
+from .commands import COMMANDS, TIMINGS, TWEEN_DEFAULTS, TWEEN_PROPERTIES, can_be_awaited, timing_of, tween_text, value
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
 from .tips import put, put_choice, put_inside, put_seconds
@@ -77,19 +77,115 @@ def _pair(*widgets):
     return box
 
 
+class _TweenField(QWidget):
+    """Tween の 1 項目。動かすかのチェックと、折りたためる開始値と終了値の欄。
+
+    folds は、利用者が開閉した {項目: 開いているか}。開閉していなければ、動かす項目だけを開く。
+    """
+
+    def __init__(self, parameter, current, label, folds, changed):
+        super().__init__()
+        self.name, self.folds, self.changed = parameter.name, folds, changed
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self.arrow = put(QToolButton(autoRaise=True), "開始値と終了値の欄を、開くか閉じます。ほかの行を選んでも、同じ開き方にします")
+        self.arrow.clicked.connect(self._toggle)
+        self.use = put(QCheckBox(label), parameter.description)
+        self.use.setChecked(current is not None)
+        self.text = QLabel()
+        self.text.setForegroundRole(self.text.palette().ColorRole.PlaceholderText)
+        line = _pair(self.arrow, self.use, self.text)
+        line.layout().setStretch(1, 0)
+        line.layout().setStretch(2, 1)
+        layout.addWidget(line)
+        self.body = QWidget()
+        self.form = form = QFormLayout(self.body)
+        form.setContentsMargins(26, 0, 0, 6)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        layout.addWidget(self.body)
+        item = current if isinstance(current, dict) else {}
+        self.now = put(QCheckBox("現在の値から始める"), "この行に達したときの値から変え始めます。外すと、開始値を決められます", "この項目を動かしません")
+        self.now.setChecked(item.get("from") is None)
+        self.start, self._starts = self._values(item.get("from"))
+        self.end, self._ends = self._values(item.get("to"))
+        put_inside(self.start, "変わり始めの値", "この項目を動かしません")
+        put_inside(self.end, "変わり終わりの値", "この項目を動かしません")
+        form.addRow("開始値", self.now)
+        form.addRow("", self.start)
+        form.addRow("終了値", self.end)
+        self.use.toggled.connect(self._used)
+        self.now.toggled.connect(self._edited)
+        self._show()
+        self.unfold(folds.get(self.name, current is not None))
+
+    def _values(self, item):
+        """(入力欄, 数値欄の一覧)。形が合わない値は、既定値で示す。"""
+        low, high, decimals, unit = TWEEN_PROPERTIES[self.name]
+        pair, default = self.name == "position", TWEEN_DEFAULTS[self.name]
+        items = item if pair else [item]
+        if not isinstance(items, list) or len(items) != (2 if pair else 1) or not all(type(part) in (int, float) for part in items):
+            items = default if pair else [default]
+        boxes = [number(part, low, high, decimals, unit, self._edited) for part in items]
+        return (_pair(QLabel("横"), boxes[0], QLabel("縦"), boxes[1]) if pair else boxes[0]), boxes
+
+    def value(self):
+        if not self.use.isChecked():
+            return None
+
+        def read(boxes):
+            found = [round(box.value(), box.decimals()) for box in boxes]
+            found = [int(item) if item == int(item) else item for item in found]
+            return found if self.name == "position" else found[0]
+        return {**({} if self.now.isChecked() else {"from": read(self._starts)}), "to": read(self._ends)}
+
+    def _used(self, on):
+        if on:
+            self.unfold(True)
+        self._edited()
+
+    def _edited(self, *_):
+        self._show()
+        self.changed(self.value())
+
+    def _show(self):
+        used, value = self.use.isChecked(), self.value()
+        self.now.setEnabled(used)
+        self.end.setEnabled(used)
+        self.start.setEnabled(used)
+        # 使わない間は、縦の長さを抑えるために隠す
+        self.form.setRowVisible(self.start, not self.now.isChecked())
+        self.text.setText(tween_text(self.name, value) if used else "")
+
+    def _toggle(self):
+        self.folds[self.name] = self.body.isHidden()
+        self.unfold(self.folds[self.name])
+
+    def unfold(self, on):
+        self.body.setVisible(on)
+        self.text.setVisible(not on)
+        self.arrow.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+
+    def focus_target(self):
+        """表の値を押したときに移る欄。"""
+        self.unfold(True)
+        return self._ends[0] if self.use.isChecked() else self.use
+
+
 class RowForm(QWidget):
     """1 行分の入力欄。値を変えるたびに changed({項目: 値}, 入力欄を作り直すか) を送る。
 
+    folds は、折りたためる項目の開閉の記録で、行を選び直しても使い回す。
     choices(型, パラメータ, 行) は、選択式の型の候補を [(値, 表示)] か [(値, 表示, 説明)] で返す。
     """
 
     changed = Signal(dict, bool)
     replace_requested = Signal()
 
-    def __init__(self, row, names, choices, parent=None):
+    def __init__(self, row, names, choices, folds=None, parent=None):
         super().__init__(parent)
         self.row, self.names, self.choices = row, names, choices
-        self.controls = {}
+        self.controls, self.folds = {}, {} if folds is None else folds
         layout = QVBoxLayout(self)
         command = COMMANDS.get(row["command"])
         title = QLabel(names.command(row["command"]))
@@ -112,7 +208,8 @@ class RowForm(QWidget):
         layout.addLayout(form)
         for parameter in command.parameters if command else ():
             widget = getattr(self, "_" + parameter.type)(parameter, value(row, parameter))
-            if parameter.type == "bool":
+            if parameter.type in ("bool", "tween"):
+                # 名前は、チェックボックスに付ける
                 form.addRow(widget)
             else:
                 suffix = "" if parameter.required else "（省略できます）"
@@ -122,7 +219,7 @@ class RowForm(QWidget):
             elif isinstance(widget, QComboBox):
                 put_choice(widget, parameter.description)
             else:
-                put_inside(widget, parameter.description, "「現在の値から始める」を選んでいます")
+                put_inside(widget, parameter.description)
             if parameter.unit == FRAMES:
                 put_seconds(widget, parameter.description)
             self.controls[parameter.name] = widget
@@ -167,7 +264,7 @@ class RowForm(QWidget):
         widget = self.controls.get(name)
         if widget is None:
             return
-        target = widget if widget.focusPolicy() != Qt.FocusPolicy.NoFocus else next(
+        target = widget.focus_target() if isinstance(widget, _TweenField) else widget if widget.focusPolicy() != Qt.FocusPolicy.NoFocus else next(
             (item for item in widget.findChildren(QWidget)
              if item.focusPolicy() != Qt.FocusPolicy.NoFocus and item.isEnabled()), widget)
         target.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -195,12 +292,7 @@ class RowForm(QWidget):
 
     def _choice(self, parameter, current):
         def send(item):
-            changes = {parameter.name: item}
-            if parameter.name == "property":
-                # 項目によって値の形と範囲が違うため、決め直す
-                changes.update({other.name: TWEEN_DEFAULTS[item] if other.required else None
-                                for other in COMMANDS[self.row["command"]].parameters if other.type == "tweenValue"})
-            QTimer.singleShot(0, self, lambda: self.changed.emit(changes, True))
+            self._send(parameter.name, item, True)
         return combo([(item, self.names.option(parameter.name, item)) for item in parameter.options], current, send)
 
     def _reference(self, parameter, current):
@@ -248,34 +340,8 @@ class RowForm(QWidget):
         box.textChanged.connect(lambda: self._send(parameter.name, box.toPlainText()))
         return box
 
-    def _tweenValue(self, parameter, current):
-        low, high, decimals, unit = TWEEN_PROPERTIES.get(value(self.row, COMMANDS[self.row["command"]].parameter("property")),
-                                                         TWEEN_PROPERTIES["position"])
-        name = value(self.row, COMMANDS[self.row["command"]].parameter("property"))
-        default = TWEEN_DEFAULTS.get(name, 0)
-        shown = current if current is not None else default
-        if name == "position":
-            shown = shown if isinstance(shown, list) and len(shown) == 2 else default
-            boxes = []
-
-            def send(_):
-                self._send(parameter.name, [int(box.value()) for box in boxes])
-            boxes += [number(item, low, high, decimals, unit, send) for item in shown]
-            widget = _pair(QLabel("横"), boxes[0], QLabel("縦"), boxes[1])
-        else:
-            widget = number(shown, low, high, decimals, unit, lambda item: self._send(parameter.name, item))
-        if parameter.required:
-            return widget
-        use = put(QCheckBox("現在の値から始める"), "この行に達したときの値から変え始めます。外すと、開始値を決められます")
-        use.setChecked(current is None)
-        widget.setEnabled(current is not None)
-        use.toggled.connect(lambda on: self._send(parameter.name, None if on else default, True))
-        box = QWidget()
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(use)
-        layout.addWidget(widget)
-        return box
+    def _tween(self, parameter, current):
+        return _TweenField(parameter, current, self.names.parameter(parameter.name), self.folds, lambda item: self._send(parameter.name, item))
 
     def _choices(self, parameter, current):
         items = [dict(item) for item in current if isinstance(item, dict)] if isinstance(current, list) else []

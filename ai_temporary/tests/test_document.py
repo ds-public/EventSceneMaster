@@ -77,6 +77,18 @@ class Editing(unittest.TestCase):
         self.assertEqual([item["command"] for item in self.document.rows("A")], ["Goto", "Wait", "ScreenEffect", "AddSprite"])
         self.assertEqual(self.document.move_rows("A", [1, 3], 1), [1, 3], "端を越えない")
 
+    def test_dropping_rows(self):
+        """飛び飛びの行も、まとめて入れる。場所が変わらなければ、変更としない。"""
+        document, state = self.document, self.document.state
+        before = document.rows("A")
+        for target in (1, 2, 3):
+            self.assertEqual(document.drop_rows("A", [1, 2], target), [1, 2])
+        self.assertIs(document.state, state)
+        self.assertEqual(document.drop_rows("A", [3, 0], 2), [1, 2])
+        self.assertEqual(document.rows("A"), [before[index] for index in (1, 0, 3, 2)])
+        self.assertEqual(document.drop_rows("A", [0], 4), [3])
+        self.assertEqual(document.rows("A"), [before[index] for index in (0, 3, 2, 1)])
+
 
 if __name__ == "__main__":
     unittest.main()

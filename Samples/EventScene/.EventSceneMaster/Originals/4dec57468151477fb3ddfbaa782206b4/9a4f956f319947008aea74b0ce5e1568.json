@@ -1,0 +1,197 @@
+{
+	"type": "EventScript",
+	"formatVersion": 4,
+	"scriptId": "確認: Tween",
+	"rows": [
+		{
+			"label": "",
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年1",
+				"x": -150,
+				"y": 20,
+				"scale": 0.5,
+				"priority": 0
+			}
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年2",
+				"x": -150,
+				"y": 65,
+				"scale": 0.5,
+				"priority": -1
+			}
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年3",
+				"x": -150,
+				"y": 110,
+				"scale": 0.5,
+				"priority": -2
+			}
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年4",
+				"x": -150,
+				"y": 155,
+				"scale": 0.5,
+				"priority": -3
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "緩急の違い：一定、InOutSine、OutBack、OutBounce"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年1",
+				"position": {
+					"to": [
+						150,
+						20
+					]
+				},
+				"duration": 2,
+				"ease": "Linear"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年2",
+				"position": {
+					"to": [
+						150,
+						65
+					]
+				},
+				"duration": 2,
+				"ease": "InOutSine"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年3",
+				"position": {
+					"to": [
+						150,
+						110
+					]
+				},
+				"duration": 2,
+				"ease": "OutBack"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年4",
+				"position": {
+					"to": [
+						150,
+						155
+					]
+				},
+				"duration": 2,
+				"ease": "OutBounce"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "同じ項目は、前の動きを止めて置き換える"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年1",
+				"position": {
+					"to": [
+						-150,
+						20
+					]
+				},
+				"duration": 2
+			}
+		},
+		{
+			"command": "Wait",
+			"parameters": {
+				"duration": 1
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年1",
+				"position": {
+					"to": [
+						150,
+						20
+					]
+				},
+				"duration": 0.5
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "回転、拡大率、不透明度を同時に動かす"
+			}
+		},
+		{
+			"command": "Tween",
+			"parameters": {
+				"instance": "少年2",
+				"rotation": {
+					"to": 360
+				},
+				"duration": 1,
+				"scale": {
+					"to": 1
+				},
+				"alpha": {
+					"to": 1,
+					"from": 0.2
+				}
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		}
+	]
+}

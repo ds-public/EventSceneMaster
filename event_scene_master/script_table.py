@@ -1,13 +1,13 @@
 """スクリプトの行を並べた表と、命令を選ぶ画面。"""
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QPalette, QPen
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QContextMenuEvent, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QStyle,
+    QAbstractItemView, QApplication, QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
 )
 
-from .commands import CATEGORIES, COMMANDS, TIMINGS, timing_of, value
+from .commands import CATEGORIES, COMMANDS, TIMINGS, timing_of, tween_text, value
 from .theme import colors
 from .timing_icons import timing_icon, timing_tip
 from .tips import Tips, put
@@ -43,6 +43,8 @@ def summary(row, names, effects, titled=lambda kind, row: {}):
 
 
 def _text(parameter, item, names, effects):
+    if parameter.type == "tween":
+        return tween_text(parameter.name, item)
     if parameter.type == "bool":
         return "する" if item is True else "しない"
     if parameter.type == "stateValue" and type(item) is bool:
@@ -120,7 +122,7 @@ class ScriptModel(QAbstractTableModel):
         return summary(row, self.names, self.effects, self.titled)
 
     def flags(self, index):
-        flags = super().flags(index)
+        flags = super().flags(index) | Qt.ItemFlag.ItemIsDragEnabled
         return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.column() in (LABEL, MEMO) else flags
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
@@ -213,10 +215,19 @@ class _Delegate(QStyledItemDelegate):
 
 
 class ScriptTable(QTableView):
-    """行を選び、並べ替える表。内容の変更は、受け取った側が行う。"""
+    """行を選び、並べ替える表。内容の変更は、受け取った側が行う。
+
+    左ボタンは、押すと選び、ドラッグすると選んだ行を移す。右ボタンは、押すと選択を変えずにメニューを求め、
+    ドラッグすると範囲を選ぶ。
+    """
 
     # 入力パラメータの値を押した（行、項目名）
     parameter_clicked = Signal(int, str)
+    # 選んでいる行を、この行の前へ移す
+    rows_dropped = Signal(int)
+    # メニューを開く（行、近くの境目の下の行、画面上の位置）。なければ -1
+    menu_requested = Signal(int, int, QPoint)
+    MARK = "#FFB000"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -228,6 +239,14 @@ class ScriptTable(QTableView):
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
                              | QAbstractItemView.EditTrigger.SelectedClicked)
         self.setWordWrap(False)
+        self.setDragEnabled(True)
+        # 右ボタンを押した位置と行、右ボタンで範囲を選んでいるか、左ボタンで行を移しているか
+        self._pressed, self._ranging, self._moving = None, False, False
+        # 印を付けて示す行と、境目の下の行
+        self._marked, self._boundary = (), -1
+        self._pointer = 0
+        self._scroller = QTimer(self, interval=60)
+        self._scroller.timeout.connect(self._scroll)
         self.viewport().setMouseTracking(True)
         header = self.horizontalHeader()
         header.setHighlightSections(False)
@@ -256,8 +275,114 @@ class ScriptTable(QTableView):
         if rows:
             self.scrollTo(index)
 
+    # --- 右ボタンのメニューと範囲選択、左ボタンでの移動 ---
+
+    def mark(self, rows=(), boundary=-1):
+        """操作の対象になる行と、行を入れる境目を示す。"""
+        if (rows, boundary) != (self._marked, self._boundary):
+            self._marked, self._boundary = rows, boundary
+            self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._marked and self._boundary < 0:
+            return
+        painter = QPainter(self.viewport())
+        width = self.viewport().width()
+        painter.setPen(QPen(QColor(self.MARK), 1))
+        for row in self._marked:
+            painter.drawRect(0, self.rowViewportPosition(row), width - 1, self.rowHeight(row) - 2)
+        if self._boundary >= 0:
+            count = self.script.rowCount()
+            top = self.rowViewportPosition(self._boundary) if self._boundary < count else self._bottom()
+            painter.fillRect(0, max(0, top - 2), width, 4, QColor(self.MARK))
+        painter.end()
+
+    def _bottom(self):
+        """最後の行の下端。"""
+        last = self.script.rowCount() - 1
+        return self.rowViewportPosition(last) + self.rowHeight(last) if last >= 0 else 0
+
+    def _place(self, y):
+        """(y の位置の行, 近い方の境目の下の行, 境目の付近か)。最後の行より下では、行を -1 とする。"""
+        row = self.rowAt(y)
+        if row < 0:
+            return -1, self.script.rowCount(), True
+        inside, height = y - self.rowViewportPosition(row), self.rowHeight(row)
+        return row, row + (inside * 2 >= height), min(inside, height - 1 - inside) * 3 < height
+
+    def _drag(self, y):
+        """ドラッグ中の位置に合わせる。表の外に出ている間は、その向きへ送り続ける。"""
+        self._pointer, height = y, self.viewport().height()
+        if 0 <= y < height:
+            self._scroller.stop()
+        elif not self._scroller.isActive():
+            self._scroller.start()
+        row, boundary, _ = self._place(max(0, min(y, height - 1)))
+        if self._moving:
+            self.mark(boundary=boundary)
+        elif (last := self.script.rowCount() - 1) >= 0:
+            row = last if row < 0 else row
+            first = min(self._pressed[1], last)
+            rows = list(range(min(first, row), max(first, row) + 1))
+            if rows != self.chosen():
+                self.choose(rows, row)
+
+    def _scroll(self):
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + (-1 if self._pointer < 0 else 1) * bar.singleStep())
+        self._drag(self._pointer)
+
+    def _end_drag(self):
+        self._pressed, self._ranging, self._moving = None, False, False
+        self._scroller.stop()
+        self.viewport().unsetCursor()
+        self.mark()
+
+    def startDrag(self, actions):
+        """選んだ行の移動を始める。ほかの画面へは渡さないため、Qt のドラッグは使わない。"""
+        self._moving = True
+        Tips.shared().hide()
+        self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def keyPressEvent(self, event):
+        if self._moving and event.key() == Qt.Key.Key_Escape:
+            self._end_drag()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        """右ボタンは mouseReleaseEvent で扱うため、ここではキーだけを受ける。"""
+        event.accept()
+        if event.reason() == QContextMenuEvent.Reason.Keyboard and (chosen := self.chosen()):
+            row = self.currentIndex().row()
+            row = row if row in chosen else chosen[0]
+            rect = self.visualRect(self.script.index(row, COMMAND))
+            self.menu_requested.emit(row, -1, self.viewport().mapToGlobal(rect.center()))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            self._end_drag()
+            point = event.position().toPoint()
+            row = self.rowAt(point.y())
+            self._pressed = point, row if row >= 0 else self.script.rowCount() - 1
+            Tips.shared().hide()
+            return
+        super().mousePressEvent(event)
+
     def mouseMoveEvent(self, event):
         """動き方のアイコンに重ねている間だけ、その説明をすぐに示す。"""
+        point = event.position().toPoint()
+        if self._pressed is not None and event.buttons() & Qt.MouseButton.RightButton:
+            self._ranging |= (point - self._pressed[0]).manhattanLength() >= QApplication.startDragDistance()
+            if self._ranging:
+                self._drag(point.y())
+            return
+        if self._moving:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._drag(point.y())
+                return
+            self._end_drag()
         super().mouseMoveEvent(event)
         tips, view, index = Tips.shared(), self.viewport(), self.indexAt(event.position().toPoint())
         kind = timing_of(self.script.rows[index.row()]) if index.isValid() and index.column() == COMMAND else ""
@@ -270,6 +395,19 @@ class ScriptTable(QTableView):
             tips.part = index.row() if tips.target is view else None
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            asked = self._pressed is not None and not self._ranging
+            self._end_drag()
+            if asked:
+                row, boundary, near = self._place(event.position().toPoint().y())
+                self.menu_requested.emit(row, boundary if near else -1, event.globalPosition().toPoint())
+            return
+        if self._moving and event.button() == Qt.MouseButton.LeftButton:
+            boundary = self._boundary
+            self._end_drag()
+            if boundary >= 0:
+                self.rows_dropped.emit(boundary)
+            return
         super().mouseReleaseEvent(event)
         index = self.indexAt(event.position().toPoint())
         if event.button() == Qt.MouseButton.LeftButton and index.isValid() and index.column() == PARAMETERS \

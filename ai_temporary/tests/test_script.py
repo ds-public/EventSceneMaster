@@ -36,18 +36,33 @@ class Script(unittest.TestCase):
     def test_problems_name_the_row_and_the_parameter(self):
         self.assertEqual(self.codes(
             row("AddSprite", asset="actor", instance="a"), row("AddSprite", asset="曲", instance="b"),
-            row("AddSprite", asset="none", instance="c"), row("Tween", instance="a", to=[0, 0], ease="Fast"),
-            row("Tween", instance="a", property="alpha", to=2), row("Tween", instance="a", to=5),
+            row("AddSprite", asset="none", instance="c"), row("Tween", instance="a", position={"to": [0, 0]}, ease="Fast"),
+            row("Tween", instance="a", scale={"to": 1}, alpha={"to": 2}), row("Tween", instance="a", position={"to": 5}),
             row("PlayAnimation", instance="a", animation="Run"), row("RemoveSprite", instance="z"),
             row("Wait", duration=-1), row("Wait", duration=1.005), row("Wait", duration=True), row("Wait", wrong=1),
             row("Future"), row("ShowMessage"), row("ShowChoices", choices=[]), goto("x"), row("Jump", script="x"),
             row("ScreenEffect", effect="x")),
             [("asset_kind_mismatch", 1, "asset"), ("unknown_asset", 2, "asset"), ("invalid_value", 3, "ease"),
-             ("invalid_value", 4, "to"), ("invalid_value", 5, "to"), ("unknown_animation", 6, "animation"),
+             ("invalid_value", 4, "alpha"), ("invalid_value", 5, "position"), ("unknown_animation", 6, "animation"),
              ("unknown_instance", 7, "instance"), ("invalid_value", 8, "duration"), ("invalid_value", 9, "duration"),
              ("invalid_value", 10, "duration"), ("unknown_parameter", 11, "wrong"), ("unknown_command", 12, ""),
              ("required", 13, "text"), ("required", 14, "choices"), ("unknown_label", 15, "label"),
              ("unknown_script", 16, "script"), ("unknown_effect", 17, "effect")])
+
+    def test_tween_needs_an_item_and_an_end(self):
+        self.assertEqual(self.codes(row("AddSprite", asset="actor", instance="a"), row("Tween", instance="a"), row("Tween", instance="a", alpha={"from": 1}),
+                                    row("Tween", instance="a", alpha={"to": 1, "x": 1}), row("Tween", instance="a", alpha={"to": 1, "from": 0}, rotation={"to": 5})),
+                         [("required", 1, ""), ("invalid_value", 2, "alpha"), ("invalid_value", 3, "alpha")])
+
+    def test_old_tweens_are_converted(self):
+        """形式版 3 では、1 行で 1 項目だけを動かした。"""
+        old = {**script("A", row("Tween", instance="a", property="alpha", from_=0, to=1, duration=2), row("Tween", instance="a", to=[1, 2]),
+                        row("Tween", instance="a", property="scale"), row("Tween", property="spin", to=1), row("Wait")), "formatVersion": 3}
+        found = check_script(old)
+        self.assertEqual([item["parameters"] for item in found["rows"]], [
+            {"instance": "a", "alpha": {"to": 1, "from": 0}, "duration": 2}, {"instance": "a", "position": {"to": [1, 2]}},
+            {"instance": "a", "scale": {"to": 1}}, {"property": "spin", "to": 1}, {}])
+        self.assertEqual(found["formatVersion"], 4)
 
     def test_labels(self):
         found = self.codes(row("Return", "同じ"), row("Return", "同じ"), row("ShowChoices", choices=[

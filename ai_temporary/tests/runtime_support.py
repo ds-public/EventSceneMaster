@@ -21,7 +21,7 @@ def goto(label):
 
 
 def script(script_id, *rows):
-    return {"type": "EventScript", "formatVersion": 3, "scriptId": script_id, "rows": list(rows)}
+    return {"type": "EventScript", "formatVersion": 4, "scriptId": script_id, "rows": list(rows)}
 
 
 def shared(**changes):

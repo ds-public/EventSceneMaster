@@ -166,6 +166,17 @@ class Document:
         self.set_rows(script_id, rows)
         return [index + offset for index in chosen]
 
+    def drop_rows(self, script_id, indexes, target):
+        """選んだ行をまとめて、target の行の前へ移す。移した後の番号を返す。"""
+        rows, chosen = self.rows(script_id), sorted(set(indexes))
+        rest = [index for index in range(len(rows)) if index not in chosen]
+        place = sum(index < target for index in rest)
+        order = [*rest[:place], *chosen, *rest[place:]]
+        if order == list(range(len(rows))):
+            return chosen
+        self.set_rows(script_id, [rows[index] for index in order])
+        return list(range(place, place + len(chosen)))
+
     # --- 共有データ ---
 
     def set_shared(self, name, value, key=None):

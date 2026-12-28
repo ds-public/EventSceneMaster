@@ -247,7 +247,7 @@ class Preview(unittest.TestCase):
         now = [0]
         window = PreviewWindow(project(self.root, script("A", row("PlayBgm", asset="曲", volume=.5), row("Call", script="B")),
                                        script("B", row("AddSprite", asset="actor", instance="a", y=100), row("AddSprite", asset="actor", instance="外", x=900),
-                                              row("Tween", instance="a", property="position", to=[100, 100], duration=1), row("Wait", duration=1),
+                                              row("Tween", instance="a", position={"to": [100, 100]}, duration=1), row("Wait", duration=1),
                                               row("ShowMessage", text="文"))),
                                audio_factory=_Audio, clock=lambda: now[0])
         self.addCleanup(window.close)

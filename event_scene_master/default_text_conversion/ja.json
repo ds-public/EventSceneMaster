@@ -49,9 +49,7 @@
 		"parameter": "変数",
 		"value": "値",
 		"event": "イベント",
-		"property": "項目",
-		"from": "開始値",
-		"to": "終了値",
+		"position": "位置",
 		"ease": "緩急",
 		"volume": "音量",
 		"fadeIn": "フェードイン",
@@ -65,10 +63,6 @@
 		"choices": "選択肢"
 	},
 	"options": {
-		"property.position": "位置",
-		"property.scale": "拡大率",
-		"property.rotation": "回転",
-		"property.alpha": "不透明度",
 		"ease.Linear": "一定",
 		"direction.hide": "画面を隠す",
 		"direction.show": "画面を見せる"
