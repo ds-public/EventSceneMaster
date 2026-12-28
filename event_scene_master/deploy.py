@@ -7,7 +7,7 @@ import re
 from .assets import local_file
 from .commands import values
 from .deploy_publish import Publisher
-from .script import SCRIPT_VERSION, Checker, ContractError, check_script, check_shared, fail, new_shared, read_json, references, write_json
+from .script import SCRIPT_VERSION, Checker, ContractError, check_script, check_shared, effect_values, fail, new_shared, read_json, references, write_json
 from .storage import ProjectError, ProjectStore, _write_new
 
 _SETTINGS = "EventSceneSettings.json"
@@ -36,7 +36,7 @@ def _documents(snapshot: dict) -> dict[str, dict]:
                     "events": [name for name in shared["events"] if name in ids]},
         _ASSETS: {"formatVersion": VERSION, "assets": shared["assets"]},
         _EFFECTS: {"formatVersion": VERSION, "effects": {
-            name: {key: item for key, item in effect.items() if key != "memo"} for name, effect in shared["effects"].items()}},
+            name: {key: item for key, item in effect_values(effect).items() if key != "memo"} for name, effect in shared["effects"].items()}},
     }
     for index, entry in enumerate(entries):
         script = deepcopy(entry["script"])

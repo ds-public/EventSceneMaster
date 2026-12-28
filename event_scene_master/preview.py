@@ -1,10 +1,12 @@
 """イベントを再生するプレビュー。ゲームの再生ランタイムとは別の、確認用のエミュレーター。"""
 
-from math import cos, floor, pi, sin
+from math import cos, floor, hypot, pi, sin
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
-from PySide6.QtGui import QBitmap, QColor, QCursor, QFont, QImage, QPainter, QPainterPath, QRegion
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTextBoundaryFinder, QTimer, Signal
+from PySide6.QtGui import (
+    QBitmap, QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPolygonF, QRadialGradient, QRegion,
+)
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -16,7 +18,7 @@ from .preferences import preferences
 from .preview_audio import QtAudio
 from .preview_debug import DebugPanel
 from .runtime import EventRuntime, PlaybackError
-from .script import rgba
+from .script import effect_values, rgba
 from .text_conversion import Names
 from .theme import application, restore_theme
 from .tips import put, put_borders, put_choice, restore_tips
@@ -48,45 +50,113 @@ def show_in_work_area(window, *, anchor=None):
                 area.y() + max(0, (area.height() - frame.height()) // 2))
 
 
-def screen_region(motion, progress, area):
-    """画面演出が動いた範囲。隠すときは塗る範囲、見せるときは消す範囲になる。"""
-    x, y, width, height = area.getRect()
-    path = QPainterPath()
-
-    def middle(rate):
-        return QRectF(x + width * (1 - rate) / 2, y + height * (1 - rate) / 2, width * rate, height * rate)
-    match motion:
-        case "center":
-            path.addRect(middle(progress))
-        case "edges":
-            path.addRect(area)
-            inside = QPainterPath()
-            inside.addRect(middle(1 - progress))
-            path = path.subtracted(inside)
-        case "left":
-            path.addRect(QRectF(x, y, width * progress, height))
-        case "right":
-            path.addRect(QRectF(x + width * (1 - progress), y, width * progress, height))
-        case "top":
-            path.addRect(QRectF(x, y, width, height * progress))
-        case "bottom":
-            path.addRect(QRectF(x, y + height * (1 - progress), width, height * progress))
-    return path
-
-
 def paint_screen(painter, screen, area):
-    """画面演出の状態（color、motion、direction、progress）を描く。"""
-    color, progress = QColor(*rgba(screen["color"])), screen["progress"]
-    if screen["motion"] == "uniform":
-        color.setAlphaF(color.alphaF() * (progress if screen["direction"] == "hide" else 1 - progress))
+    """画面演出の状態（color、motion、shape、gradient、direction、progress）を描く。"""
+    screen = effect_values(screen)
+    color, progress, motion, show = QColor(*rgba(screen["color"])), screen["progress"], screen["motion"], screen["direction"] == "show"
+    painter.save()
+    painter.setClipRect(area, Qt.ClipOperation.IntersectClip)
+    if motion == "uniform":
+        color.setAlphaF(color.alphaF() * (1 - progress if show else progress))
         painter.fillRect(area, color)
+    else:
+        # 「外側から」は、「中央から」の逆回しで、塗る側と透明な側を入れ替えたもの
+        reverse = motion == "edges"
+        clear = QColor(color)
+        clear.setAlpha(0)
+        colors = (color, clear) if show == reverse else (clear, color)
+        if motion in ("center", "edges"):
+            rate = 1 - progress if reverse else progress
+            if screen["shape"] == "rectangle":
+                _paint_rectangle(painter, area, rate, screen["gradient"], *colors)
+            else:
+                _paint_ellipse(painter, area, rate, screen["gradient"], *colors, screen["shape"] == "circle")
+        else:
+            _paint_side(painter, area, motion, progress, screen["gradient"], *colors)
+    painter.restore()
+
+
+def _ramp(gradient, inner, outer):
+    gradient.setColorAt(0, inner)
+    gradient.setColorAt(1, outer)
+    return gradient
+
+
+def _paint_side(painter, area, motion, progress, width, inner, outer):
+    """1 つの辺から広がる範囲を inner で、残りを outer で塗る。境目は width の幅で少しずつ変える。"""
+    x, y, wide, high = area.getRect()
+    # 初めは境目の全体が画面の手前に、終わりは画面の先に出るまで動かす
+    reach = progress * ((wide if motion in ("left", "right") else high) + width)
+    start, step = {"left": (QPointF(x, y), QPointF(1, 0)), "right": (QPointF(x + wide, y), QPointF(-1, 0)),
+                   "top": (QPointF(x, y), QPointF(0, 1)), "bottom": (QPointF(x, y + high), QPointF(0, -1))}[motion]
+    if width:
+        painter.fillRect(area, _ramp(QLinearGradient(start + step * (reach - width), start + step * reach), inner, outer))
         return
-    path = screen_region(screen["motion"], progress, area)
-    if screen["direction"] == "show":
-        whole = QPainterPath()
-        whole.addRect(area)
-        path = whole.subtracted(path)
-    painter.fillPath(path, color)
+    parts = {"left": QRectF(x, y, reach, high), "right": QRectF(x + wide - reach, y, reach, high),
+             "top": QRectF(x, y, wide, reach), "bottom": QRectF(x, y + high - reach, wide, reach)}
+    _paint_split(painter, area, parts[motion], inner, outer)
+
+
+def _paint_split(painter, area, part, inner, outer):
+    """四角の part の中を inner で、外を outer で塗る。"""
+    inside, whole = QPainterPath(), QPainterPath()
+    inside.addRect(part)
+    whole.addRect(area)
+    painter.fillPath(inside, inner)
+    painter.fillPath(whole.subtracted(inside), outer)
+
+
+def _paint_rectangle(painter, area, rate, width, inner, outer):
+    """中央の四角。境目の幅は、上下左右で同じにする。"""
+    half, tall = (area.width() / 2 + width) * rate, (area.height() / 2 + width) * rate
+    middle = area.center()
+    whole = QRectF(middle.x() - half, middle.y() - tall, half * 2, tall * 2)
+    if not width or not rate:
+        _paint_split(painter, area, whole, inner, outer)
+        return
+    around, frame = QPainterPath(), QPainterPath()
+    around.addRect(area)
+    frame.addRect(whole)
+    painter.fillPath(around.subtracted(frame), outer)
+    # 四角が境目より小さい間は、中心まで境目の途中の色にする
+    depth = min(width, half, tall)
+    core = whole.adjusted(depth, depth, -depth, -depth)
+    painter.fillRect(core, inner)
+    corners = [(whole.topLeft(), core.topLeft()), (whole.topRight(), core.topRight()),
+               (whole.bottomRight(), core.bottomRight()), (whole.bottomLeft(), core.bottomLeft())]
+    for index, step in enumerate((QPointF(0, 1), QPointF(-1, 0), QPointF(0, -1), QPointF(1, 0))):
+        (first, first_core), (second, second_core) = corners[index], corners[(index + 1) % 4]
+        side = QPainterPath()
+        side.addPolygon(QPolygonF([first, second, second_core, first_core]))
+        painter.fillPath(side, _ramp(QLinearGradient(first + step * width, first), inner, outer))
+
+
+def _paint_ellipse(painter, area, rate, width, inner, outer, circle):
+    """中央の真円か、画面の縦横比に合わせた楕円。楕円の境目の幅は、横方向の長さとする。"""
+    squash = 1 if circle else area.height() / area.width()
+    # 終わりに四隅まで届く半径
+    radius = (hypot(area.width() / 2, area.height() / 2 / squash) + width) * rate
+    painter.translate(area.center())
+    painter.scale(1, squash)
+    whole = QRectF(-area.width() / 2, -area.height() / 2 / squash, area.width(), area.height() / squash)
+    if width and radius:
+        gradient = QRadialGradient(QPointF(0, 0), radius)
+        if radius > width:
+            gradient.setColorAt(0, inner)
+            gradient.setColorAt(1 - width / radius, inner)
+        else:
+            # 円が境目より小さい間は、中心も境目の途中の色にする
+            middle, part = QColor(inner), radius / width
+            middle.setAlphaF(inner.alphaF() * part + outer.alphaF() * (1 - part))
+            gradient.setColorAt(0, middle)
+        gradient.setColorAt(1, outer)
+        painter.fillRect(whole, gradient)
+        return
+    inside, around = QPainterPath(), QPainterPath()
+    inside.addEllipse(QPointF(0, 0), radius, radius)
+    around.addRect(whole)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.fillPath(inside if inner.alpha() else around.subtracted(inside), inner if inner.alpha() else outer)
 
 
 def outlined(image, thickness):

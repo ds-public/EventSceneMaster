@@ -225,7 +225,8 @@ except ProjectError as error:
         self.cli("asset-set", "役者", "sprite", "Actor/Actor.json", token=token)
         self.cli("asset-set", "無い", "se", "none.wav", token=token, error="missing_asset_file")
         self.cli("asset-set", "外", "se", "../x.wav", token=token, error="invalid_asset")
-        self.cli("effect-set", "dark", "--name", "暗転", "--color", "#80000000", "--motion", "left", "--duration", "1.5", token=token)
+        self.cli("effect-set", "dark", "--name", "暗転", "--color", "#80000000", "--motion", "center", "--shape", "ellipse",
+                 "--gradient", "24", "--duration", "1.5", token=token)
         self.cli("effect-set", "x", "--name", "x", "--color", "black", "--motion", "left", "--duration", "1", token=token, error="invalid_effect")
         self.cli("value-set", "名前", "アキラ", token=token)
         source = json.dumps(script("A", row("AddSprite", asset="役者", instance="a"), row("PlayAnimation", instance="a", animation="無い"),
@@ -239,6 +240,7 @@ except ProjectError as error:
         self.cli("commit", token=token)
         self.cli("session-end", token=token)
         shared = self.cli("inspect")["shared"]
+        self.assertEqual((shared["effects"]["dark"]["shape"], shared["effects"]["dark"]["gradient"]), ("ellipse", 24))
         self.assertEqual((list(shared["assets"]), shared["events"], shared["previewValues"]), (["役者"], ["A"], {"名前": "アキラ"}))
         self.assertEqual(json.loads((self.root / "ゲーム #1.esm.json").read_bytes())["events"], ["A"])
         token = self.start()

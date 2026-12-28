@@ -10,7 +10,7 @@ import re
 from .commands import COMMANDS, values
 from .easing import ease
 from .motion import FPS, span
-from .script import Checker
+from .script import Checker, effect_values
 from .state_machine import Machine, Motion, StateData, StateError
 
 _TEXT = re.compile(r"%%|%([^%\r\n]+)%")
@@ -183,9 +183,9 @@ class _Commands:
         self.begin("se", None, None, awaited=awaited, asset=asset, volume=volume, pitch=pitch, pan=pan, loop=False, gain=1, fade=None)
 
     def ScreenEffect(self, effect, direction, awaited):
-        found = self.shared["effects"][effect]
+        found = effect_values(self.shared["effects"][effect])
         self.begin("screen", ("screen",), found["duration"], awaited=awaited, direction=direction,
-                   color=found["color"], motion=found["motion"])
+                   **{name: found[name] for name in ("color", "motion", "shape", "gradient")})
 
     def ShowMessage(self, speaker, text):
         self.prompt = {"speaker": self.fill(speaker), "text": self.fill(text), "choices": None}
@@ -451,7 +451,7 @@ class EventRuntime(_Commands):
             self.sprites[data["instance"]][name] = moved
             self.emit("sprite_updated", instance=data["instance"], pose=self.placed({name: moved}))
         elif item.kind == "screen":
-            self.screen = {"color": data["color"], "motion": data["motion"], "direction": data["direction"], "progress": progress}
+            self.screen = {**{name: data[name] for name in ("color", "motion", "shape", "gradient", "direction")}, "progress": progress}
             if finished and data["direction"] == "show":
                 self.screen = None
             self.emit("screen", screen=self.screen)

@@ -79,7 +79,8 @@ class Script(unittest.TestCase):
         effect = shared()["effects"]["dark"]
         for changes in ({"assets": {"a": {"kind": "sprite", "path": "../a.json"}}}, {"assets": {"a": {"kind": "x", "path": "a"}}},
                         {"assets": {"a": {"kind": "se", "path": "C:/a.wav"}}}, {"effects": {"a": {**effect, "color": "red"}}},
-                        {"effects": {"a": {**effect, "motion": "spin"}}}, {"events": ["a", "a"]}, {"roots": {"sprites": "C:/x", "sounds": ""}},
+                        {"effects": {"a": {**effect, "motion": "spin"}}}, {"effects": {"a": {**effect, "shape": "star"}}},
+                        {"effects": {"a": {**effect, "gradient": -1}}}, {"effects": {"a": {**effect, "gradient": 1.5}}}, {"events": ["a", "a"]}, {"roots": {"sprites": "C:/x", "sounds": ""}},
                         {"previewValues": {"a%": "1"}}, {"previewValues": {"a": 1}}):
             with self.subTest(changes), self.assertRaises(ContractError):
                 check_shared({**new_shared(), **changes})

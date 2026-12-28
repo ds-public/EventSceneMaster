@@ -16,6 +16,9 @@ from .state_machine import fits
 SCRIPT_VERSION = 3
 KINDS = ("sprite", "particle", "se", "bgm", "jingle")
 MOTIONS = ("uniform", "center", "edges", "left", "right", "top", "bottom")
+SHAPES = ("rectangle", "circle", "ellipse")
+# 画面演出の、後から加えた項目の既定値。以前のデータにはない
+EFFECT_DEFAULTS = {"shape": "rectangle", "gradient": 0}
 # 仮想画面の幅と高さ（ピクセル）の既定と上限
 DEFAULT_RESOLUTION, MAX_RESOLUTION = (640, 360), 8192
 LIMITS = {"maxRowsPerFrame": 256, "maxRowsWithoutWait": 100000, "maxCallDepth": 64}
@@ -183,12 +186,20 @@ def check_asset(name, item):
 def check_effect(name, item):
     if not isinstance(name, str) or not name.strip():
         fail("invalid_effect", "/effects", "演出の ID を入力してください。")
-    if not isinstance(item, dict) or item.keys() != {"name", "memo", "color", "motion", "duration"} or not (
+    if not isinstance(item, dict) or item.keys() - EFFECT_DEFAULTS.keys() != {"name", "memo", "color", "motion", "duration"} or not (
             isinstance(item["name"], str) and item["name"].strip() and isinstance(item["memo"], str)):
         fail("invalid_effect", f"/effects/{name}", f"演出「{name}」の名前を入力してください。")
     if not color(item["color"]) or item["motion"] not in MOTIONS or not number(item["duration"]) or not 0 <= item["duration"] <= 600:
         fail("invalid_effect", f"/effects/{name}", f"演出「{name}」の色、動き、秒数（0～600）を確かめてください。")
+    found = effect_values(item)
+    if found["shape"] not in SHAPES or type(found["gradient"]) is not int or not 0 <= found["gradient"] <= MAX_RESOLUTION:
+        fail("invalid_effect", f"/effects/{name}", f"演出「{name}」の形と、グラデーションの幅（0～{MAX_RESOLUTION} の整数）を確かめてください。")
     return item
+
+
+def effect_values(item):
+    """省かれた項目を、既定値で補った画面演出。"""
+    return {**EFFECT_DEFAULTS, **item}
 
 
 # --- 内容 ---

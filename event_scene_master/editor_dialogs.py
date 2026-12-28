@@ -14,18 +14,19 @@ from PySide6.QtWidgets import (
 from .assets import ROOTS, AssetError, AssetLibrary, relative_root
 from .preview import PreviewCanvas
 from .qt_dialogs import FileDialog
-from .script import DEFAULT_RESOLUTION, MAX_RESOLUTION, MOTIONS, rgba
+from .script import DEFAULT_RESOLUTION, EFFECT_DEFAULTS, MAX_RESOLUTION, MOTIONS, SHAPES, effect_values, rgba
 from .text_conversion import Names, check_names, common_names
 from .tips import put, put_tabs
 
 KIND_LABELS = {"sprite": "スプライト", "particle": "パーティクル", "se": "SE", "bgm": "BGM", "jingle": "Jingle"}
 MOTION_LABELS = {"uniform": "全体が一様", "center": "中央から", "edges": "外側から", "left": "左から", "right": "右から",
                  "top": "上から", "bottom": "下から"}
+SHAPE_LABELS = {"rectangle": "四角", "circle": "真円", "ellipse": "楕円"}
 ITEM = Qt.ItemDataRole.UserRole
 PROBLEM_STYLE = "color: #D9534F;"
 # よく使う解像度。選ぶと、幅と高さの欄に入る
 RESOLUTIONS = (320, 240), (384, 216), (480, 270), DEFAULT_RESOLUTION, (960, 540), (1280, 720), (1920, 1080)
-assert set(MOTION_LABELS) == set(MOTIONS)
+assert set(MOTION_LABELS) == set(MOTIONS) and set(SHAPE_LABELS) == set(SHAPES)
 
 
 def confirm(parent, title, text):
@@ -414,7 +415,7 @@ class EffectEditor(QDialog):
     def __init__(self, parent, document):
         super().__init__(parent)
         self.setWindowTitle("画面演出")
-        self.resize(960, 560)
+        self.resize(960, 640)
         self.document, self.current, self._quiet = document, None, False
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
@@ -451,6 +452,16 @@ class EffectEditor(QDialog):
             self.motion.addItem(label, key)
         self.motion.activated.connect(self.edited)
         form.addRow("動き", self.motion)
+        self.shape = put(QComboBox(), "広がる範囲の形。楕円は、画面の縦横比に合わせます", "「中央から」「外側から」で使えます")
+        for key, label in SHAPE_LABELS.items():
+            self.shape.addItem(label, key)
+        self.shape.activated.connect(self.edited)
+        form.addRow("形", self.shape)
+        self.gradient = put(QSpinBox(maximum=MAX_RESOLUTION, singleStep=8, suffix=" px"),
+                            "塗った部分と透明な部分の境目を、この幅で少しずつ透明にします。0 なら、はっきり分けます。楕円では、横方向の幅です",
+                            "「全体が一様」には、境目がありません")
+        self.gradient.valueChanged.connect(self.edited)
+        form.addRow("グラデーションの幅", self.gradient)
         self.duration = put(QDoubleSpinBox(decimals=2, maximum=600, singleStep=0.1, suffix=" 秒"), "動きが終わるまでの時間。0 なら、すぐに切り替わります")
         self.duration.valueChanged.connect(self.edited)
         form.addRow("再生時間", self.duration)
@@ -497,21 +508,32 @@ class EffectEditor(QDialog):
         effect = self.document.shared["effects"].get(effect_id)
         if effect is None:
             return
+        effect = effect_values(effect)
         self._quiet = True
         self.id.setText(effect_id)
         self.name.setText(effect["name"])
         self.memo.setText(effect["memo"])
         self.color.set_value(effect["color"])
         self.motion.setCurrentIndex(self.motion.findData(effect["motion"]))
+        self.shape.setCurrentIndex(self.shape.findData(effect["shape"]))
+        self.gradient.setValue(effect["gradient"])
         self.duration.setValue(effect["duration"])
         self._quiet = False
+        self._show_usable()
         self.notice.setText("")
+
+    def _show_usable(self):
+        """動きに関わらない項目を、使えなくする。"""
+        motion = self.motion.currentData()
+        self.shape.setEnabled(motion in ("center", "edges"))
+        self.gradient.setEnabled(motion != "uniform")
 
     def add(self):
         effects = self.document.shared["effects"]
         number = next(item for item in range(1, len(effects) + 2) if f"effect{item}" not in effects)
         effect_id = f"effect{number}"
-        self.document.set_effect(effect_id, {"name": f"演出{number}", "memo": "", "color": "#FF000000", "motion": "uniform", "duration": 0.5})
+        self.document.set_effect(effect_id, {"name": f"演出{number}", "memo": "", "color": "#FF000000", "motion": "uniform", **EFFECT_DEFAULTS,
+                                             "duration": 0.5})
         self.fill(effect_id)
         self.name.setFocus()
         self.name.selectAll()
@@ -541,8 +563,10 @@ class EffectEditor(QDialog):
     def edited(self, *_):
         if self._quiet or self.current is None:
             return
+        self._show_usable()
         effect = {"name": self.name.text().strip(), "memo": self.memo.text(), "color": self.color.value(),
-                  "motion": self.motion.currentData(), "duration": round(self.duration.value(), 2)}
+                  "motion": self.motion.currentData(), "shape": self.shape.currentData(), "gradient": self.gradient.value(),
+                  "duration": round(self.duration.value(), 2)}
         try:
             self.document.set_effect(self.current, effect, self.current, key=("effect", self.current))
         except ValueError as error:

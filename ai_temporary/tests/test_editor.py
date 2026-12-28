@@ -559,9 +559,16 @@ class Editor(unittest.TestCase):
         dialog.color.boxes[1].setValue(255)
         dialog.motion.setCurrentIndex(dialog.motion.findData("edges"))
         dialog.motion.activated.emit(2)
+        dialog.shape.setCurrentIndex(dialog.shape.findData("circle"))
+        dialog.shape.activated.emit(1)
+        dialog.gradient.setValue(40)
         dialog.duration.setValue(2)
         self.assertEqual(self.editor.document.shared["effects"]["effect1"],
-                         {"name": "赤い光", "memo": "", "color": "#80FF0000", "motion": "edges", "duration": 2})
+                         {"name": "赤い光", "memo": "", "color": "#80FF0000", "motion": "edges", "shape": "circle", "gradient": 40, "duration": 2})
+        for motion, usable in (("uniform", (False, False)), ("left", (False, True)), ("center", (True, True))):
+            dialog.motion.setCurrentIndex(dialog.motion.findData(motion))
+            dialog.motion.activated.emit(0)
+            self.assertEqual((dialog.shape.isEnabled(), dialog.gradient.isEnabled()), usable)
         dialog.play("hide")
         self.assertIsNotNone(dialog.canvas.screen)
         dialog.list.setCurrentRow(0)

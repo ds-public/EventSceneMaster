@@ -12,7 +12,7 @@ from .assets import AssetError, relative_root
 from .commands import describe
 from .deploy import deploy, read_deployment
 from .project_file import project_root
-from .script import KINDS, MOTIONS, ContractError, read_json
+from .script import EFFECT_DEFAULTS, KINDS, MOTIONS, SHAPES, ContractError, read_json
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
 
@@ -79,6 +79,9 @@ def _parse(argv):
     effect.add_argument("--color", required=True, help="#AARRGGBB")
     effect.add_argument("--motion", choices=MOTIONS, required=True)
     effect.add_argument("--duration", type=float, required=True, help="秒数")
+    effect.add_argument("--shape", choices=SHAPES, default=EFFECT_DEFAULTS["shape"], help="center と edges の形")
+    effect.add_argument("--gradient", type=int, default=EFFECT_DEFAULTS["gradient"],
+                        help="境目を少しずつ透明にする幅（仮想画面のピクセル）。uniform では使わない")
     add("effect-remove", "画面演出の削除", "effect_id")
     value = add("value-set", "プレビューで使う外部の値", "name")
     value.add_argument("value")
@@ -145,7 +148,7 @@ def _run(args):
             return store.remove_asset(token, args.asset_id)
         case "effect-set":
             return store.set_effect(token, args.effect_id, {
-                key: getattr(args, key) for key in ("name", "memo", "color", "motion", "duration")})
+                key: getattr(args, key) for key in ("name", "memo", "color", "motion", "shape", "gradient", "duration")})
         case "effect-remove":
             return store.remove_effect(token, args.effect_id)
         case "value-set":

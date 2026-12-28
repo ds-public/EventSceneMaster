@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication
 from event_scene_master.editor import EditorWindow
 from event_scene_master.preview import PreviewWindow, paint_screen
 from event_scene_master.preview_audio import QtAudio, _loop_range, _panned
-from event_scene_master.script import MOTIONS
+from event_scene_master.script import MOTIONS, SHAPES
 from runtime_support import project, row, script, sprite, wav
 
 
@@ -136,6 +136,57 @@ class Preview(unittest.TestCase):
                     else:
                         self.assertEqual(painted, hidden[motion] if direction == "hide" else set(places) - hidden[motion])
                         self.assertAlmostEqual(min(image.pixelColor(*place).red() for place in places.values()), 127, delta=2)
+
+    def screen(self, **changes):
+        """画面演出を描いた、不透明度の絵。"""
+        image = QImage(160, 90, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0)
+        painter = QPainter(image)
+        paint_screen(painter, {"color": "#FF000000", "direction": "hide", **changes}, QRectF(0, 0, 160, 90))
+        painter.end()
+        return image
+
+    def test_screen_edges_are_graded(self):
+        """境目の不透明度は、幅の中で 0 から 255 まで一定の割合で変わる。"""
+        for motion, place in (("left", lambda step: (step, 45)), ("right", lambda step: (159 - step, 45)),
+                              ("top", lambda step: (80, step)), ("bottom", lambda step: (80, 89 - step))):
+            # 境目を、40 から 60 までに置く
+            length = 160 if motion in ("left", "right") else 90
+            for direction in ("hide", "show"):
+                image = self.screen(motion=motion, gradient=20, progress=60 / (length + 20), direction=direction)
+                for step, expected in ((5, 255), (39, 255), (45, 185), (50, 121), (55, 57), (61, 0), (80, 0)):
+                    with self.subTest(motion, direction=direction, step=step):
+                        expected = 255 - expected if direction == "show" else expected
+                        self.assertAlmostEqual(image.pixelColor(*place(step)).alpha(), expected, delta=3)
+
+    def test_screen_shapes(self):
+        """中央からの形。同じ半径で、真円は縦横が同じ長さ、楕円と四角は画面の縦横比になる。"""
+        for shape, wide, high in (("rectangle", 40, 22.5), ("circle", 45.9, 45.9), ("ellipse", 56.6, 31.8)):
+            for motion in ("center", "edges"):
+                image = self.screen(motion=motion, shape=shape, progress=.5)
+                inside, outside = (255, 0) if motion == "center" else (0, 255)
+                with self.subTest(shape, motion=motion):
+                    if high < 44:
+                        self.assertEqual([image.pixelColor(80, 45 - int(high + move)).alpha() for move in (-3, 3)], [inside, outside])
+                    self.assertEqual([image.pixelColor(80 + int(wide + move), 45).alpha() for move in (-3, 3)], [inside, outside])
+                    corner = image.pixelColor(80 + int(wide - 3), 45 - int(min(high, 44) - 3)).alpha()
+                    self.assertEqual(corner, inside if shape == "rectangle" else outside)
+
+    def test_screen_starts_empty_and_ends_filled(self):
+        """境目の幅や形によらず、初めは何も塗らず、終わりは四隅まで塗る。途中は、中央から外へ順に変わる。"""
+        for motion in MOTIONS:
+            for shape in SHAPES:
+                for gradient in (0, 30, 500):
+                    for direction in ("hide", "show"):
+                        with self.subTest(motion, shape=shape, gradient=gradient, direction=direction):
+                            found = [{self.screen(motion=motion, shape=shape, gradient=gradient, direction=direction, progress=progress)
+                                      .pixelColor(x, y).alpha() for x in (0, 40, 80, 159) for y in (0, 20, 45, 89)} for progress in (0, 1)]
+                            self.assertEqual(found, [{0}, {255}] if direction == "hide" else [{255}, {0}])
+                if motion in ("center", "edges"):
+                    image = self.screen(motion=motion, shape=shape, gradient=40, progress=.5)
+                    row = [image.pixelColor(x, 45).alpha() for x in range(80, 160)]
+                    self.assertEqual(row, sorted(row, reverse=motion == "center"))
+                    self.assertGreater(len(set(row)), 20)
 
     def test_values_choices_and_audio(self):
         window = self.window(384, 216, script("A", row("PlayBgm", asset="曲", volume=.5, fadeIn=1), row("PlaySe", asset="音"),

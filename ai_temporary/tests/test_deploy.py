@@ -50,6 +50,7 @@ class Deploy(unittest.TestCase):
         settings = json.loads((root / "EventSceneSettings.json").read_bytes())
         self.assertEqual((settings["events"], settings["resolution"]), (["最初: A"], {"width": 384, "height": 216}))
         self.assertEqual(json.loads((root / "EventSceneAssets.json").read_bytes())["assets"]["曲"], {"kind": "bgm", "path": "曲.wav"})
+        self.assertEqual(json.loads((root / "EventSceneEffects.json").read_bytes())["effects"]["dark"]["gradient"], 0, "既定値を補う")
         self.assertNotIn("memo", json.loads((root / "EventSceneEffects.json").read_bytes())["effects"]["dark"])
         # 出力だけで実行できる
         found = read_deployment(self.output)
