@@ -58,6 +58,8 @@ MENU_TIPS = {
     "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
 }
 
+WORKING = "AIが作業中です"
+
 
 class EditorWindow(QWidget):
     """スクリプトと共有データを編集し、保存、プレビュー、デプロイを行う。"""
@@ -72,6 +74,8 @@ class EditorWindow(QWidget):
         self.revision = None
         self.active_id = None
         self.locked = self._syncing = self._polling = self._loaded = False
+        # AI の作業が終わったのに、内容を読み込めないか
+        self._unreadable = False
         # 入力欄で、利用者が開閉した項目
         self._folds = {}
         # プレビューに渡したスクリプトと、印を最後に伝えたときのスクリプト
@@ -149,7 +153,7 @@ class EditorWindow(QWidget):
         self.tips_box = put(QCheckBox("TIPS", checked=Tips.enabled, focusPolicy=Qt.FocusPolicy.NoFocus), SWITCH)
         self.tips_box.clicked.connect(self.set_tips)
         foot.addWidget(self.tips_box)
-        self.mask = QLabel("AIが作業中です", self, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.mask = QLabel(WORKING, self, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.mask.setStyleSheet("background-color: rgba(16, 22, 34, 195); color: white; font-size: 22px;")
         self.mask.hide()
 
@@ -353,8 +357,10 @@ class EditorWindow(QWidget):
         super().resizeEvent(event)
         self.mask.setGeometry(self.rect())
 
-    def _mask(self, enabled):
-        self.locked = enabled
+    def _mask(self, enabled, reason=""):
+        """画面を覆って操作を止める。reason は内容を読み込めない理由で、あれば画面を閉じられる。"""
+        self.locked, self._unreadable = enabled, bool(reason)
+        self.mask.setText(f"AI の作業は終わりましたが、内容を読み込めません\n{reason}\n\nこの画面を閉じて、開き直してください" if reason else WORKING)
         if enabled:
             self._close_preview()
             self.stop_listening()
@@ -441,7 +447,13 @@ class EditorWindow(QWidget):
                 self._mask(True)
                 return
             if self.locked or not self._loaded or status["revision"] != self.revision:
-                self._load()
+                try:
+                    self._load()
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    # 続けて試し、読めたら覆いを外す
+                    if self.locked:
+                        self._mask(True, str(error))
+                    raise
             self._mask(False)
             if not self._offered:
                 self._offered = True
@@ -1198,10 +1210,11 @@ class EditorWindow(QWidget):
             self.status_line.setText(f"{len(result['scripts'])} 件をデプロイしました（警告 {len(result['warnings'])} 件）")
 
     def closeEvent(self, event):
-        if self.locked:
+        if self.locked and not self._unreadable:
             event.ignore()
             return
-        if self.dirty:
+        # 覆う前に保存するかを尋ねているため、読み込めないときは、残っている内容を保存しない
+        if self.dirty and not self.locked:
             decision = self._ask_close()
             if decision == "cancel" or decision == "save" and not self.save():
                 event.ignore()

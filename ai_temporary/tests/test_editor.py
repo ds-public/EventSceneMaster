@@ -144,6 +144,23 @@ class Editor(unittest.TestCase):
         self.assertFalse(self.editor.mask.isVisible())
         self.assertEqual(self.text.toPlainText(), "CLI の確定版")
 
+    def test_unreadable_result_can_be_closed(self):
+        """作業の後に読み込めなければ、理由を示し、閉じられる。読めるようになれば、覆いを外す。"""
+        editor = self.editor
+        self.edit("未保存")
+        editor._mask(True)
+        with patch.object(editor.store, "inspect", side_effect=ValueError("形式が違います")):
+            editor.poll()
+            self.assertIn("形式が違います", editor.mask.text())
+            self.assertTrue(editor.locked and editor._unreadable)
+        editor.poll()
+        self.assertFalse(editor.locked)
+        editor._mask(True)
+        self.assertEqual(editor.mask.text(), "AIが作業中です")
+        self.assertFalse(editor.close())
+        editor._mask(True, "形式が違います")
+        self.assertTrue(editor.close())
+
     def test_discard_and_abnormal_exit_reload_last_committed_original(self):
         owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         try:
