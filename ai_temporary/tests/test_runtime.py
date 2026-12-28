@@ -4,7 +4,7 @@ import unittest
 
 from runtime_support import AGAIN, ALWAYS, FOREVER, fixed, row, runner, script, shared, var, variable, when
 
-LOG_I = row("ShowMessage", text="%i%")
+LOG_I = row("ShowMessage", text="{i}")
 ADD = row("AddSprite", asset="actor", instance="a")
 
 
@@ -195,8 +195,8 @@ class Runtime(unittest.TestCase):
         self.assertEqual(engine.sprites["a"]["position"], [50, 0])
 
     def test_choices_put_the_number_in_the_variable(self):
-        ask = row("ShowChoices", text="？", choices=[{"text": "%名%"}, {"text": "もう一度"}], result="答")
-        engine, _ = runner(script("A", row("SetVariable", variable="答"), when("While", "答", "notEqual"), ask, AGAIN, row("ShowMessage", text="100%%")),
+        ask = row("ShowChoices", text="？", choices=[{"text": "{名}"}, {"text": "もう一度"}], result="答")
+        engine, _ = runner(script("A", row("SetVariable", variable="答"), when("While", "答", "notEqual"), ask, AGAIN, row("ShowMessage", text="100% {{}}")),
                            data=shared(variables={"名": variable()}), inputs={"名": "7"})
         engine.advance(0)
         self.assertEqual(engine.prompt["choices"][0]["text"], "7")
@@ -207,7 +207,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(engine.prompt["text"], "？")
         engine.choose(0)
         engine.advance(2)
-        self.assertEqual(engine.prompt["text"], "100%")
+        self.assertEqual(engine.prompt["text"], "100% {}")
 
     def trace(self, *rows, others=(), **variables):
         """(終わり方, 表示した文をつないだもの, 実行処理)"""
@@ -265,20 +265,20 @@ class Runtime(unittest.TestCase):
         self.assertEqual(engine.result.status, "completed")
 
     def test_variables_are_exchanged_with_the_game(self):
-        rows = row("CalculateVariable", variable="金", operation="subtract", value=fixed("50")), row("SetVariable", variable="作", value=var("金")), row("ShowMessage", text="%作%")
-        data = shared(variables={"金": variable("100"), "名": variable("%金%", True)})
+        rows = row("CalculateVariable", variable="金", operation="subtract", value=fixed("50")), row("SetVariable", variable="作", value=var("金")), row("ShowMessage", text="{作}")
+        data = shared(variables={"金": variable("100"), "名": variable("{金}", True)})
         engine, _ = runner(script("A", *rows), data=data, inputs={"金": "80"})
         engine.advance(0)
-        self.assertEqual((engine.prompt["text"], engine.externals, engine.working), ("30", {"金": "30", "名": "%金%"}, {"作": "30"}))
-        self.assertEqual(engine.cancel().variables, {"金": "30", "名": "%金%"})
+        self.assertEqual((engine.prompt["text"], engine.externals, engine.working), ("30", {"金": "30", "名": "{金}"}, {"作": "30"}))
+        self.assertEqual(engine.cancel().variables, {"金": "30", "名": "{金}"})
         for inputs, code in (({"無い": "1"}, "unknown_variable"), ({"金": 1}, "invalid_value")):
             engine, events = runner(script("A", *rows), data=data, inputs=inputs)
             self.assertEqual((engine.result.status, engine.result.error.code), ("error", code))
-        # まだ値を入れていない変数。入れた値の中の % は、もう一度置き換えない
+        # まだ値を入れていない変数。入れた値の中の { は、もう一度置き換えない
         self.assertEqual(runner(script("A", rows[2], rows[1]), data=data)[0].advance(0).error.code, "unknown_variable")
-        engine, _ = runner(script("A", row("ShowMessage", text="%名%")), data=data)
+        engine, _ = runner(script("A", row("ShowMessage", text="{名}")), data=data)
         engine.advance(0)
-        self.assertEqual(engine.prompt["text"], "%金%")
+        self.assertEqual(engine.prompt["text"], "{金}")
         self.assertEqual(runner(script("A", row("SetVariable", variable="名")), data=data)[0].advance(0).error.code, "read_only_variable")
         # エラーになった計算は、変数を作らず、値も変えない
         engine, _ = runner(script("A", row("CalculateVariable", variable="新", value=var("名"))), data=data)
@@ -304,7 +304,7 @@ class Runtime(unittest.TestCase):
 
     def test_errors_name_the_row_and_the_calls(self):
         cases = ([ADD, ADD], "duplicate_instance", 1), ([ADD, row("RemoveSprite", instance="a"), row("RemoveSprite", instance="a")], "unknown_instance", 2), \
-            ([row("ShowMessage", text="%無%")], "unknown_variable", 0), ([row("Future")], "unknown_command", 0), \
+            ([row("ShowMessage", text="{無}")], "unknown_variable", 0), ([row("Future")], "unknown_command", 0), \
             ([row("Wait", duration="a")], "invalid_value", 0)
         for rows, code, index in cases:
             with self.subTest(code):

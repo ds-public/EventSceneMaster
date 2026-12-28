@@ -1,0 +1,560 @@
+{
+	"type": "EventScript",
+	"formatVersion": 6,
+	"scriptId": "確認: 画面演出",
+	"rows": [
+		{
+			"command": "Call",
+			"parameters": {
+				"script": "背景を出す"
+			},
+			"memo": "背景は、スプライトより奥（優先順位 -100）に置く"
+		},
+		{
+			"command": "AddSprite",
+			"parameters": {
+				"asset": "少年",
+				"instance": "少年",
+				"y": 180
+			}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "全体が一様：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "中央から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "iris",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "外側から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "close",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "close",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "左から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_left",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_left",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "右から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_right",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_right",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "上から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_top",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_top",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "下から：隠して、見せる"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_bottom",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "wipe_bottom",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "左から（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_left",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_left",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "右から（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_right",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_right",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "上から（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_top",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_top",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "下から（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_bottom",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_bottom",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "中央から・四角（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_iris",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_iris",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "中央から・真円：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "circle",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "circle",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "外側から・真円（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_circle",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_circle",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "中央から・楕円：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "ellipse",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "ellipse",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "外側から・楕円（ぼかし）：隠して、見せる"
+			},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_ellipse",
+				"direction": "hide"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "soft_ellipse",
+				"direction": "show"
+			},
+			"memo": ""
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {},
+			"memo": ""
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "dusk",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "",
+				"text": "半透明の色で隠したまま"
+			}
+		},
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "dusk",
+				"direction": "show"
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		}
+	]
+}

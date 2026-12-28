@@ -42,7 +42,7 @@ ALWAYS = row("SetVariable", variable="常")
 
 
 def script(script_id, *rows):
-    return {"type": "EventScript", "formatVersion": 5, "scriptId": script_id, "rows": list(rows)}
+    return {"type": "EventScript", "formatVersion": 6, "scriptId": script_id, "rows": list(rows)}
 
 
 def shared(**changes):

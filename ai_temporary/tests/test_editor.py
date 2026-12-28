@@ -330,7 +330,7 @@ class Editor(unittest.TestCase):
     def test_variables(self):
         """外部変数の定義の画面。"""
         editor = self.editor
-        editor.document.set_rows("opening", [row("ShowMessage", text="%名%"), row("SetVariable", variable="作"), row("SetVariable", variable="名", value=var("名"))])
+        editor.document.set_rows("opening", [row("ShowMessage", text="{名}"), row("SetVariable", variable="作"), row("SetVariable", variable="名", value=var("名"))])
         window = VariableEditor(editor, editor.document)
         window.add()
         self.assertEqual(editor.document.shared["variables"], {"変数1": variable()})
@@ -346,12 +346,12 @@ class Editor(unittest.TestCase):
         self.assertTrue(window.notice.text())
         window.table.item(0, window.NAME).setText("名前")
         self.app.processEvents()
-        self.assertEqual((self.rows[0]["parameters"]["text"], self.rows[2]["parameters"]), ("%名前%", {"variable": "名前", "value": var("名前")}))
+        self.assertEqual((self.rows[0]["parameters"]["text"], self.rows[2]["parameters"]), ("{名前}", {"variable": "名前", "value": var("名前")}))
         window.table.item(0, window.READ_ONLY).setCheckState(Qt.CheckState.Checked)
         self.app.processEvents()
         self.assertEqual(editor.document.shared["variables"], {"名前": variable("アキラ", True)})
         self.assertEqual([window.working.item(0, column).text() for column in range(3)], ["作", "1 か所", "0 か所"])
-        window.table.item(0, window.NAME).setText("a%")
+        window.table.item(0, window.NAME).setText("a:b")
         self.app.processEvents()
         self.assertEqual((window.table.item(0, window.NAME).text(), bool(window.notice.text())), ("名前", True))
         editor.refresh([2])
@@ -619,7 +619,7 @@ class Editor(unittest.TestCase):
     # --- 再生とデプロイ
 
     def test_preview_uses_unsaved_changes_and_shows_the_wrong_row(self):
-        self.edit("%名%の未保存")
+        self.edit("{名}の未保存")
         self.add("Return")
         self.editor.play_button.click()
         preview = self.editor._preview

@@ -10,7 +10,7 @@ from runtime_support import row, script, shared, variable
 
 class Editing(unittest.TestCase):
     def setUp(self):
-        self.document = Document([new_entry(script("A", row("Wait"), row("ShowMessage", text="%名%"), row("AddSprite", asset="actor", instance="a"),
+        self.document = Document([new_entry(script("A", row("Wait"), row("ShowMessage", text="{名}"), row("AddSprite", asset="actor", instance="a"),
                                                    row("ScreenEffect", effect="dark"))),
                                   new_entry(script("B", row("Jump", script="A")))], shared(events=["A"]))
 
@@ -59,7 +59,7 @@ class Editing(unittest.TestCase):
         document.set_effect("black", shared()["effects"]["dark"], "dark")
         rows = document.rows("新")
         self.assertEqual((rows[1]["parameters"]["text"], rows[2]["parameters"]["asset"], rows[3]["parameters"]["effect"]),
-                         ("%名前%", "役者", "black"))
+                         ("{名前}", "役者", "black"))
         self.assertEqual(document.rows("B")[0]["parameters"]["script"], "新")
         self.assertEqual(document.shared["events"], ["新"])
         self.assertEqual(document.entry("新")["script"]["scriptId"], "新")

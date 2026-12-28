@@ -32,7 +32,7 @@ class VariablePanel(QWidget):
                             "「今の値」は、一時停止中に書き換えられます。どちらも、変数の定義は変えません")
         put(self.workings, "代入や計算で作られた変数です。「今の値」は、一時停止中に書き換えられます")
         put_tabs(self.tabs.tabBar(), ("ゲームと受け渡しをする変数", "イベントの間だけ使う変数"))
-        self.note = QLabel("台詞の %名前% に入ります", wordWrap=True)
+        self.note = QLabel("台詞の {名前} に入ります", wordWrap=True)
         layout.addWidget(self.note)
         # 今の値の列。{名前: (表, 行)} と、変わった時刻
         self._rows, self._changed, self._editable, self._quiet = {}, {}, False, False

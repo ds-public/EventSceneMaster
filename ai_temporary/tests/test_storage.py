@@ -230,9 +230,9 @@ except ProjectError as error:
         self.cli("effect-set", "x", "--name", "x", "--color", "black", "--motion", "left", "--duration", "1", token=token, error="invalid_effect")
         self.cli("variable-set", "名前", "アキラ", "--read-only", "on", token=token)
         self.cli("variable-set", "名前", "ユウ", "--memo", "主人公", token=token)
-        self.cli("variable-set", "a%", "", token=token, error="invalid_variable")
+        self.cli("variable-set", "a:b", "", token=token, error="invalid_variable")
         source = json.dumps(script("A", row("AddSprite", asset="役者", instance="a"), row("PlayAnimation", instance="a", animation="無い"),
-                                   row("ScreenEffect", effect="dark"), row("ShowMessage", text="%名前%"),
+                                   row("ScreenEffect", effect="dark"), row("ShowMessage", text="{名前}"),
                                    row("SetVariable", variable="回数"))).encode()
         problems = self.cli("script-put", "-", token=token, source=source)["problems"]
         self.assertEqual([item["code"] for item in problems], ["unknown_animation"])

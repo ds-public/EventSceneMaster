@@ -1,0 +1,29 @@
+{
+	"type": "EventScript",
+	"formatVersion": 6,
+	"scriptId": "画面の後片付け",
+	"rows": [
+		{
+			"command": "ScreenEffect",
+			"parameters": {
+				"effect": "blackout",
+				"direction": "hide"
+			}
+		},
+		{
+			"command": "StopBgm",
+			"parameters": {
+				"fadeOut": 0.5
+			}
+		},
+		{
+			"command": "WaitAll",
+			"parameters": {}
+		},
+		{
+			"command": "Return",
+			"parameters": {},
+			"memo": "末尾に達しても戻るが、分かるように書く"
+		}
+	]
+}

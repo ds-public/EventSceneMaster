@@ -504,7 +504,7 @@ class EventRuntime(_Commands):
         return False
 
     def fill(self, text):
-        """文の %名前% を、変数の値に置き換える。"""
+        """文の {名前} を、変数の値に置き換える。"""
         return fill(text, lambda name: self.read({"variable": name}))
 
     def placed(self, pose):

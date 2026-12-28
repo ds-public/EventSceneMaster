@@ -34,11 +34,11 @@ class Values(unittest.TestCase):
             compare("less", "a", "1")
 
     def test_names_in_text(self):
-        text = "%a%%% %%a%% %b c%"
+        text = "{a}% {{a}} {b c}}}"
         self.assertEqual(names_in(text), ["a", "b c"])
-        self.assertEqual(fill(text, {"a": "%b c%", "b c": "3"}.get), "%b c%% %a% 3")
-        self.assertEqual(rename_in(text, "a", "z"), "%z%%% %%a%% %b c%")
-        self.assertEqual([valid_name(name) for name in ("名 前", " ", "a%", "a\nb", 1)], [True, False, False, False, False])
+        self.assertEqual(fill(text, {"a": "{b c}", "b c": "3"}.get), "{b c}% {a} 3}")
+        self.assertEqual(rename_in(text, "a", "z"), "{z}% {{a}} {b c}}}")
+        self.assertEqual([valid_name(name) for name in ("名 前", "a%", " ", "a:b", "{a", "a}", "a\nb", 1)], [True, True] + [False] * 6)
 
 
 if __name__ == "__main__":

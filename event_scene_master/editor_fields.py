@@ -408,7 +408,7 @@ class RowForm(QWidget):
             items.append({"text": ""})
             send(True)
         for index, item in enumerate(items):
-            text = put(QLineEdit(str(item["text"]), placeholderText="選択肢の文"), "選択肢として表示する文。%名前% と書くと、変数の値に置き換わります")
+            text = put(QLineEdit(str(item["text"]), placeholderText="選択肢の文"), "選択肢として表示する文。{名前} と書くと、変数の値に置き換わります")
             text.textEdited.connect(lambda found, item=item: change(item, found))
             drop = put(QPushButton("×"), "この選択肢を削除します。後の選択肢の番号が変わります")
             drop.setFixedWidth(28)

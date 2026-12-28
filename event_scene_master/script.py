@@ -12,10 +12,10 @@ import re
 
 from .commands import COMMANDS, RETIRED, TWEEN_DEFAULTS, TWEEN_PROPERTIES, unused, value, values
 from .state_machine import fits
-from .variables import names_in, rename_in, valid_name
+from .variables import names_in, rename_in, text_problem, upgraded_name, upgraded_text, valid_name
 
 # 読める形式版。以前のものは、読むときに今の形式へ直す
-SCRIPT_VERSION, OLD_VERSIONS = 5, (4, 3)
+SCRIPT_VERSION, OLD_VERSIONS = 6, (5, 4, 3)
 KINDS = ("sprite", "particle", "se", "bgm", "jingle")
 MOTIONS = ("uniform", "center", "edges", "left", "right", "top", "bottom")
 SHAPES = ("rectangle", "circle", "ellipse")
@@ -120,6 +120,8 @@ def check_script(data):
     if data["formatVersion"] != SCRIPT_VERSION:
         for row in data["rows"] if data["formatVersion"] == 3 else ():
             _upgrade_tween(row)
+        for row in data["rows"]:
+            _upgrade_names(row)
         data["formatVersion"] = SCRIPT_VERSION
     return data
 
@@ -134,6 +136,21 @@ def _upgrade_tween(row):
     item = {"to": TWEEN_DEFAULTS[name] if end is None else end, **({} if start is None else {"from": start})}
     rest = {key: item for key, item in parameters.items() if key not in ("property", "from", "to", "instance")}
     row["parameters"] = {**{key: parameters[key] for key in ("instance",) if key in parameters}, name: item, **rest}
+
+
+def _upgrade_names(row):
+    """形式版 5 までの、文の中の %名前% と、今は使えない文字を含む変数の名前を直す。"""
+    for parameter, item in list(_given(row)):
+        if parameter.type in ("text", "longText") and isinstance(item, str):
+            item = upgraded_text(item)
+        elif parameter.type == "choices" and isinstance(item, list):
+            item = [{**part, "text": upgraded_text(part["text"])} if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+                    for part in item]
+        elif parameter.type == "variable" and isinstance(item, str):
+            item = upgraded_name(item)
+        elif parameter.type == "operand" and isinstance(item, dict) and isinstance(item.get("variable"), str):
+            item = {**item, "variable": upgraded_name(item["variable"])}
+        row["parameters"][parameter.name] = item
 
 
 def check_row(row, path=""):
@@ -168,9 +185,14 @@ def new_shared():
 
 
 def check_shared(data):
-    """共有データの形式と値を確かめて返す。以前の外部の値は、その場で外部変数に直す。"""
+    """共有データの形式と値を確かめて返す。以前の外部の値と、今は使えない文字を含む変数の名前は、その場で直す。"""
     if isinstance(data, dict) and "variables" not in data and isinstance(data.get("previewValues"), dict):
         data["variables"] = {name: {"value": item, "readOnly": False, "memo": ""} for name, item in data.pop("previewValues").items()}
+    if isinstance(data, dict) and isinstance(data.get("variables"), dict):
+        names = {name: upgraded_name(name) for name in data["variables"]}
+        if len(set(names.values())) != len(names):
+            fail("invalid_variable", "/variables", "変数の名前の {、}、: を全角に直すと、同じ名前になるものがあります。")
+        data["variables"] = {names[name]: item for name, item in data["variables"].items()}
     if not isinstance(data, dict) or data.keys() != new_shared().keys() or data["formatVersion"] != 1:
         fail("invalid_shared", "", "共有データの形式が正しくありません。")
     check_resolution(data["resolution"])
@@ -214,7 +236,7 @@ def check_asset(name, item):
 
 def check_variable(name, item):
     if not valid_name(name):
-        fail("invalid_variable", "/variables", "変数の名前は、空にせず、% と改行を含めないでください。")
+        fail("invalid_variable", "/variables", "変数の名前は、空にせず、{、}、: と改行を含めないでください。")
     if not isinstance(item, dict) or item.keys() != {"value", "readOnly", "memo"} or type(item["readOnly"]) is not bool \
             or not isinstance(item["value"], str) or not isinstance(item["memo"], str):
         fail("invalid_variable", f"/variables/{name}", f"変数「{name}」には、value と memo（文字列）、readOnly（真偽値）が必要です。")
@@ -392,6 +414,8 @@ class Checker:
     def _text(self, item, parameter, row):
         if not isinstance(item, str):
             return self._invalid("文字列で指定してください")
+        if problem := text_problem(item):
+            return self._invalid(problem)
         return next((problem for name in names_in(item) if (problem := self._known(name))), None)
 
     _longText = _text
@@ -475,7 +499,7 @@ class Checker:
 
     def _variable(self, item, parameter, row):
         if not valid_name(item):
-            return self._invalid("変数の名前には、% と改行を使えません")
+            return self._invalid("変数の名前には、{、}、: と改行を使えません")
         if parameter.writes:
             found = self.shared["variables"].get(item)
             return ("read_only_variable", f"変数「{item}」は、イベントから書き換えられません") if found and found["readOnly"] else None
@@ -589,7 +613,7 @@ def moved_breakpoints(played, script):
 # --- 参照 ---
 
 def _mentions(parameter, item):
-    """入力値が指すもの [(種類, 名前)]。種類は、入力パラメータの型。文の中の %名前% も含む。"""
+    """入力値が指すもの [(種類, 名前)]。種類は、入力パラメータの型。文の中の {名前} も含む。"""
     if parameter.type in ("text", "longText"):
         return [("variable", name) for name in names_in(item)]
     if parameter.type == "choices":

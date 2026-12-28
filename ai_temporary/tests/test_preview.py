@@ -190,9 +190,9 @@ class Preview(unittest.TestCase):
 
     def test_values_choices_and_audio(self):
         window = self.window(384, 216, script("A", row("PlayBgm", asset="曲", volume=.5, fadeIn=1), row("PlaySe", asset="音"),
-                                              row("ShowMessage", text="%名前1%さん", speaker="人"),
+                                              row("ShowMessage", text="{名前1}さん", speaker="人"),
                                               row("ShowChoices", choices=[{"text": "はい"}, {"text": "いいえ"}], result="答"),
-                                              row("ShowMessage", text="%答%")))
+                                              row("ShowMessage", text="{答}")))
         window.play(automatic=False)
         self.assertIn("名前1", window.result_text.text())
         window._snapshot["shared"]["variables"]["名前1"] = variable("既定")

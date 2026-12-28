@@ -74,14 +74,14 @@ class Script(unittest.TestCase):
         self.assertEqual([item["parameters"] for item in found["rows"]], [
             {"instance": "a", "alpha": {"to": 1, "from": 0}, "duration": 2}, {"instance": "a", "position": {"to": [1, 2]}},
             {"instance": "a", "scale": {"to": 1}}, {"property": "spin", "to": 1}, {}])
-        self.assertEqual(found["formatVersion"], 5)
+        self.assertEqual(found["formatVersion"], 6)
 
     def test_old_labels_stay_as_problems(self):
         """形式版 4 のラベルと Goto は、消さずに問題として示す。"""
         old = {**script("A", {**row("Wait"), "label": ""}, {**row("Wait"), "label": "先"}, row("Goto", label="先"),
                         row("ShowChoices", choices=[{"text": "はい", "label": "先"}], result="答え")), "formatVersion": 4}
         found = check_script(old)
-        self.assertEqual((found["formatVersion"], "label" in found["rows"][0], found["rows"][1]["label"]), (5, False, "先"))
+        self.assertEqual((found["formatVersion"], "label" in found["rows"][0], found["rows"][1]["label"]), (6, False, "先"))
         problems = Checker([found], shared()).script(found)
         self.assertEqual([(item.code, item.row) for item in problems], [("old_label", 1), ("unknown_command", 2), ("old_label", 3)])
         self.assertTrue(all("「先」" in item.message for item in problems))
@@ -111,15 +111,35 @@ class Script(unittest.TestCase):
         make = row("SetVariable", variable="作", value=fixed("あ"))
         self.assertEqual(self.codes(
             make, row("SetVariable", variable="名", value=var("作")), row("SetVariable", variable="金", value=var("無い")),
-            row("ShowMessage", text="%名% %作% %無い% 100%%"), row("CalculateVariable", variable="金", operation="divide", value=fixed("0.0")),
+            row("ShowMessage", text="{名} {作} {無い} 100% {{名}}"), row("CalculateVariable", variable="金", operation="divide", value=fixed("0.0")),
             row("CalculateVariable", variable="金", value=fixed("１")), when("If", "金", "less", "a"), row("Else"), row("EndIf"),
-            row("For", variable="i", step=fixed("0"), from_=fixed("x")), row("Break", comparison="?"), row("EndFor"), row("SetVariable", variable="%"),
+            row("For", variable="i", step=fixed("0"), from_=fixed("x")), row("Break", comparison="?"), row("EndFor"), row("SetVariable", variable="a:b"),
             row("SetVariable", variable="金", value="5"), row("SetVariable", variable="金", value=var("")), when("If", "金", "equal", "a"), row("EndIf"), data=data),
             [("read_only_variable", 1, "variable"), ("unknown_variable", 2, "value"), ("unknown_variable", 3, "text"), ("invalid_value", 4, "value"),
              ("invalid_value", 5, "value"), ("invalid_value", 6, "value"), ("invalid_value", 9, "from"), ("invalid_value", 9, "step"),
              ("invalid_value", 12, "variable"), ("invalid_value", 13, "value"), ("required", 14, "value")])
         # ほかのスクリプトで入れた値も読める
-        self.assertEqual(self.codes(row("ShowMessage", text="%作%"), others=[script("B", make)]), [])
+        self.assertEqual(self.codes(row("ShowMessage", text="{作}"), others=[script("B", make)]), [])
+
+    def test_broken_braces_are_problems(self):
+        data = shared(variables={"名": variable()})
+        for text, broken in (("{{名}} 50%から80% ｛名｝ {{{名}}}", False), ("{名", True), ("名}", True), ("{名}}", True), ("{}", True), ("{ }", True), ("{名:N0}", True)):
+            with self.subTest(text):
+                expected = [("invalid_value", 0, "text")] if broken else []
+                self.assertEqual(self.codes(row("ShowMessage", text=text), data=data), expected)
+                self.assertEqual(self.codes(row("ShowChoices", choices=[{"text": text}], result="答"), data=data), [("invalid_value", 0, "choices")] if broken else [])
+
+    def test_old_notation_is_converted(self):
+        """形式版 5 までの %名前% と、使えなくなった文字を含む名前を直す。"""
+        old = {**script("A", row("SetVariable", variable="a:b", value=var("{c}")), row("SetVariable", variable="x", value=fixed("%x% {x}")),
+                        row("ShowMessage", speaker="%x%", text="%a:b% 100%% {x} 50%"), row("ShowChoices", choices=[{"text": "%x%"}], result="a:b"),
+                        row("Future", text="%x%")), "formatVersion": 5}
+        found = check_script(old)
+        self.assertEqual((found["formatVersion"], [item["parameters"] for item in found["rows"]]), (6, [
+            {"variable": "a：b", "value": var("｛c｝")}, {"variable": "x", "value": fixed("%x% {x}")}, {"speaker": "{x}", "text": "{a：b} 100% {{x}} 50%"},
+            {"choices": [{"text": "{x}"}], "result": "a：b"}, {"text": "%x%"}]))
+        self.assertEqual(check_script(read_json(write_json(found))), found, "もう一度は直さない")
+        self.assertEqual(list(check_shared(shared(variables={"a:b": variable(), "c": variable()}))["variables"]), ["a：b", "c"])
 
     def test_old_values_become_variables(self):
         data = new_shared()
@@ -134,14 +154,14 @@ class Script(unittest.TestCase):
                                     animations=lambda asset: None), [])
 
     def test_rename_changes_only_references(self):
-        target = script("A", row("ShowMessage", speaker="%x%", text="x %x% %%x%% %xx%"), row("SetVariable", variable="x", value=fixed("x")),
-                        row("CalculateVariable", variable="z", value=var("x")), row("ShowChoices", choices=[{"text": "%x%x"}], result="x"))
+        target = script("A", row("ShowMessage", speaker="{x}", text="x {x} {{x}} {xx}"), row("SetVariable", variable="x", value=fixed("x")),
+                        row("CalculateVariable", variable="z", value=var("x")), row("ShowChoices", choices=[{"text": "{x}x"}], result="x"))
         self.assertEqual(list(variable_uses([target])), ["x", "xx", "z"])
         self.assertEqual({key: [index for _, index in places] for key, places in variable_uses([target])["x"].items()}, {"writes": [1, 3], "reads": [0, 0, 2, 3]})
         rename(target, "variable", "x", "y")
         self.assertEqual([item["parameters"] for item in target["rows"]], [
-            {"speaker": "%y%", "text": "x %y% %%x%% %xx%"}, {"variable": "y", "value": fixed("x")}, {"variable": "z", "value": var("y")},
-            {"choices": [{"text": "%y%x"}], "result": "y"}])
+            {"speaker": "{y}", "text": "x {y} {{x}} {xx}"}, {"variable": "y", "value": fixed("x")}, {"variable": "z", "value": var("y")},
+            {"choices": [{"text": "{y}x"}], "result": "y"}])
 
     def test_roles(self):
         scripts = [script("A", row("Jump", script="B"), row("Call", script="C")), script("B", row("Jump", script="C")),
@@ -155,7 +175,7 @@ class Script(unittest.TestCase):
                         {"assets": {"a": {"kind": "se", "path": "C:/a.wav"}}}, {"effects": {"a": {**effect, "color": "red"}}},
                         {"effects": {"a": {**effect, "motion": "spin"}}}, {"effects": {"a": {**effect, "shape": "star"}}},
                         {"effects": {"a": {**effect, "gradient": -1}}}, {"effects": {"a": {**effect, "gradient": 1.5}}}, {"events": ["a", "a"]}, {"roots": {"sprites": "C:/x", "sounds": ""}},
-                        {"variables": {"a%": variable()}}, {"variables": {"a": "1"}}, {"variables": {"a": {**variable(), "value": 1}}}):
+                        {"variables": {" ": variable()}}, {"variables": {"a:b": variable(), "a：b": variable()}}, {"variables": {"a": "1"}}, {"variables": {"a": {**variable(), "value": 1}}}):
             with self.subTest(changes), self.assertRaises(ContractError):
                 check_shared({**new_shared(), **changes})
 

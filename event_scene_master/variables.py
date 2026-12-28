@@ -9,8 +9,11 @@ import re
 # 整数部と小数部の桁数の上限
 INTEGERS, DECIMALS = 12, 6
 _NUMBER = re.compile(rf"[+-]?[0-9]{{1,{INTEGERS}}}(\.[0-9]{{1,{DECIMALS}}})?")
-# 文の中の %名前%。%% は % を表す
-_NAMES = re.compile(r"%%|%([^%\r\n]+)%")
+# 文の中の {名前}。{{ は {、}} は } を表す。残りの { と } は、対応の合わないもの
+_NAMES = re.compile(r"\{\{|\}\}|\{([^{}\r\n]*)\}|[{}]")
+# 形式版 5 までの %名前% と %%。もとからある { と } も拾う
+_OLD_NAMES = re.compile(r"%%|%([^%\r\n]+)%|[{}]")
+_WIDE = str.maketrans("{}:", "｛｝：")
 # 途中で丸めないための桁数
 _PRECISION = 60
 COMPARISONS = {"equal": "=", "notEqual": "≠", "greater": ">", "greaterOrEqual": "≧", "less": "<", "lessOrEqual": "≦"}
@@ -25,7 +28,7 @@ class ValueProblem(ValueError):
 
 
 def valid_name(name):
-    return isinstance(name, str) and bool(name.strip()) and not re.search(r"[%\r\n]", name)
+    return isinstance(name, str) and bool(name.strip()) and not re.search(r"[{}:\r\n]", name)
 
 
 def number(text):
@@ -90,14 +93,40 @@ def compare(comparison, left, right):
 
 
 def names_in(text):
-    """文の中の %名前% で使う変数の名前。"""
-    return [match[1] for match in _NAMES.finditer(text) if match[1]] if isinstance(text, str) else []
+    """文の中の {名前} で使う変数の名前。"""
+    return [match[1] for match in _NAMES.finditer(text) if match[1] and valid_name(match[1])] if isinstance(text, str) else []
+
+
+def text_problem(text):
+    """文の中の { と } の、書き方の問題。なければ None。"""
+    for match in _NAMES.finditer(text):
+        if match[0] in ("{", "}"):
+            return f"「{match[0]}」に対応するカッコがありません。文字として表示するときは「{match[0] * 2}」と書いてください"
+        if match[1] is not None and not valid_name(match[1]):
+            return f"「{match[0]}」の中に、変数の名前を書いてください。名前に「:」は使えません"
+    return None
 
 
 def fill(text, read):
-    """%名前% を read(名前) に、%% を % に置き換える。入れた値の中は、もう一度置き換えない。"""
-    return _NAMES.sub(lambda match: read(match[1]) if match[1] else "%", text)
+    """{名前} を read(名前) に、{{ と }} を { と } に置き換える。入れた値の中は、もう一度置き換えない。"""
+    return _NAMES.sub(lambda match: read(match[1]) if match[1] else match[0][0], text)
 
 
 def rename_in(text, old, new):
-    return _NAMES.sub(lambda match: f"%{new}%" if match[1] == old else match[0], text)
+    return _NAMES.sub(lambda match: f"{{{new}}}" if match[1] == old else match[0], text)
+
+
+# --- 以前の記法 ---
+
+def upgraded_name(name):
+    """使えなくなった文字を、全角に直した名前。"""
+    return name.translate(_WIDE)
+
+
+def upgraded_text(text):
+    """形式版 5 までの %名前% と %% を、今の記法に直す。"""
+    def change(match):
+        if match[1]:
+            return f"{{{upgraded_name(match[1])}}}"
+        return "%" if match[0] == "%%" else match[0] * 2
+    return _OLD_NAMES.sub(change, text)
