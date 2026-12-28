@@ -875,7 +875,7 @@ class EditorWindow(QWidget):
                     "行をコピーしていません" if not copied else "" if boundary >= 0 else "行と行の境目の近くで、メニューを開いてください")
             add(name + (count if name not in ("貼り付け", "範囲を選ぶ") else ""), *item)
         menu.addSeparator()
-        add(f"別の命令に変更…（{row + 1} 行目）" if count else "別の命令に変更…", "", lambda: self.replace_command(row),
+        add(f"別の命令に変える…（{row + 1} 行目）" if count else "別の命令に変える…", "", lambda: self.replace_command(row),
             "メニューを開いた行の命令を選び直します。同じ項目の値は残します", "" if row >= 0 else "ここには行がありません")
         menu.addSeparator()
         full = f"ブレークポイントは、プロジェクト全体で {MAX_BREAKS} か所までです" if self.document.count_breaks() >= MAX_BREAKS else ""
