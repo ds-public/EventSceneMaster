@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>命令を使う - EventSceneMaster マニュアル</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>マニュアル</span>
+	</header>
+	<div class="page">
+		<nav aria-label="目次">
+			<ul>
+				<li><a href="index.html">はじめに</a></li>
+				<li><a href="gui.html">画面で場面を作る</a></li>
+				<li><a href="commands.html" aria-current="page">命令を使う</a></li>
+				<li><a href="preview.html">プレビューで確かめる</a></li>
+				<li><a href="export.html">ゲームに出力する</a></li>
+				<li><a href="ai.html">AI と作る</a></li>
+				<li><a href="trouble.html">困ったとき</a></li>
+				<li><a href="../ReleaseNote/index.html">リリースノート</a></li>
+			</ul>
+		</nav>
+		<main>
+			<h1>命令を使う</h1>
+			<p>命令は上から順に実行します。並行して続く命令と、終わるまで次へ進まない命令があります。</p>
+			<h2 id="timing">命令の動き方</h2>
+			<p>命令の名前の左にあるアイコンで見分けます。値によって変わる命令もあります。</p>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>アイコン</th><th>動き方</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>赤い矢印と壁</td><td>次の行と並行して続く。「待機」が終わりを待つ</td></tr>
+						<tr><td>青い矢印</td><td>次の行と並行して続く。「待機」は待たない</td></tr>
+						<tr><td>四角と稲妻</td><td>その場で終わる</td></tr>
+						<tr><td>時計</td><td>終わるまで次の行へ進まない</td></tr>
+						<tr><td>紫の分かれる矢印</td><td>次に実行する行を決める</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<p>歩きながら移動させるには、「アニメーション再生」と「Tween 再生」を続けて置きます。その下に「待機」（WaitAll）を置くと、移動が終わってから次へ進みます。</p>
+			<h2 id="sprites">画像を動かす</h2>
+			<ol>
+				<li>「スプライト追加」で素材を選び、インスタンス名を付けます。同じ素材を、別の名前でいくつも出せます。</li>
+				<li>「アニメーション再生」「Tween 再生」などで、動かすインスタンス名を選びます。</li>
+				<li>使い終わったら「スプライト消去」で消します。</li>
+			</ol>
+			<p>位置の原点は画面の下中央です。右と上がプラスになります。表示優先順位が大きいものほど、手前に出ます。</p>
+			<p>パーティクルは、「パーティクル追加」で置いただけでは何も出ません。「パーティクル再生」で挙動を始めます。</p>
+			<h2 id="variables">変数を使う</h2>
+			<ul>
+				<li>台詞や選択肢に <code>{主人公}</code> のように書くと、変数の値に置き換わります。<code>{</code> と <code>}</code> の文字そのものを出すときは、<code>{{</code>、<code>}}</code> と書きます。</li>
+				<li>「変数に代入」で値を入れ、「変数の計算」で足し算などをします。</li>
+				<li>外部変数の値は、イベントが終わるとゲームへ返します。作業変数の値は捨てます。</li>
+			</ul>
+			<h2 id="control">分ける、繰り返す</h2>
+			<p>「もし」「繰り返す」「条件の間繰り返す」を加えると、終わりの行も一緒に入ります。その間に置いた命令が対象になります。</p>
+			<p class="note">範囲の中に、別の範囲は置けません。分けたい部分を別のスクリプトにし、「呼ぶ」（Call）で実行してください。</p>
+			<p>選択肢の結果は、上から 1、2、3 の番号で変数に入ります。続けて「もし」で番号を調べると、答えごとに分けられます。</p>
+			<h2 id="list">命令の一覧</h2>
+			<h3 id="list-flow">待ち</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>時間待機</td><td><code>Wait</code></td><td>指定した秒数だけ止まります。Tween などは続きます。</td></tr>
+						<tr><td>待機</td><td><code>WaitAll</code></td><td>並行して動いているもののうち、「待機」で待つと決めたものが、すべて終わるまで待ちます。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-control">分岐、繰り返し、移動</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>もし</td><td><code>If</code></td><td>条件に合うときだけ、範囲の中を実行します。合わなければ、次の「そうでなく、もし」（ElseIf）、「そうでなければ」（Else）、「もしの終わり」（EndIf）へ移ります。</td></tr>
+						<tr><td>そうでなく、もし</td><td><code>ElseIf</code></td><td>前の条件がどれも合わなかったときに、別の条件を調べます。いくつでも置けます。</td></tr>
+						<tr><td>そうでなければ</td><td><code>Else</code></td><td>前の条件がどれも合わなかったときに実行します。</td></tr>
+						<tr><td>もしの終わり</td><td><code>EndIf</code></td><td>「もし」（If）の範囲の終わりです。</td></tr>
+						<tr><td>繰り返す</td><td><code>For</code></td><td>変数の値を開始から終了まで変えながら、範囲の中を繰り返します。終了の値も含みます。</td></tr>
+						<tr><td>繰り返しの終わり</td><td><code>EndFor</code></td><td>「繰り返す」（For）の範囲の終わりです。変数に増分を足し、終了の値までなら、次の回へ戻ります。</td></tr>
+						<tr><td>条件の間繰り返す</td><td><code>While</code></td><td>条件に合う間、範囲の中を繰り返します。条件は、回ごとに、始める前に調べます。</td></tr>
+						<tr><td>条件の繰り返しの終わり</td><td><code>EndWhile</code></td><td>「条件の間繰り返す」（While）の範囲の終わりです。始まりへ戻り、条件を調べ直します。</td></tr>
+						<tr><td>繰り返しを抜ける</td><td><code>Break</code></td><td>繰り返しをやめて、範囲の次へ進みます。条件を付けると、合うときだけやめます。</td></tr>
+						<tr><td>次の回へ</td><td><code>Continue</code></td><td>この回の残りを飛ばして、次の回へ進みます。条件を付けると、合うときだけ飛ばします。</td></tr>
+						<tr><td>飛ぶ</td><td><code>Jump</code></td><td>別のスクリプトへ移ります。元の位置へは戻りません。</td></tr>
+						<tr><td>呼ぶ</td><td><code>Call</code></td><td>別のスクリプトを実行し、終わると次の行へ戻ります。</td></tr>
+						<tr><td>戻る</td><td><code>Return</code></td><td>「呼ぶ」（Call）で呼ばれた位置へ戻ります。呼ばれていなければ、イベントを終えます。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-variable">変数</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>変数に代入</td><td><code>SetVariable</code></td><td>変数に値を入れます。変数がなければ作ります。</td></tr>
+						<tr><td>変数の計算</td><td><code>CalculateVariable</code></td><td>変数の今の値で計算し、結果を同じ変数に入れます。変数がなければ、0 として計算します。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-sprite">画像とパーティクル</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>スプライト追加</td><td><code>AddSprite</code></td><td>複合スプライトに名前を付けて表示します。</td></tr>
+						<tr><td>スプライト消去</td><td><code>RemoveSprite</code></td><td>インスタンスを消します。再生中の動きも止まり、残っている粒子も消えます。</td></tr>
+						<tr><td>アニメーション再生</td><td><code>PlayAnimation</code></td><td>アニメーションを再生します。レイヤーを分けると、同時に再生できます。</td></tr>
+						<tr><td>アニメーション停止</td><td><code>StopAnimation</code></td><td>レイヤーのアニメーションを止め、下のレイヤーか元の姿に戻します。</td></tr>
+						<tr><td>ステート再生</td><td><code>PlayState</code></td><td>SpriteMaster で作った切り替え方（アニメーションステート）で再生します。条件に応じて、次の動きへ自動で移ります。</td></tr>
+						<tr><td>ステート変数設定</td><td><code>SetParameter</code></td><td>「ステート再生」（PlayState）で再生中の、切り替えの条件に使うステート変数の値を変えます。「変数に代入」（SetVariable）で扱う変数とは別です。</td></tr>
+						<tr><td>通知を待つ</td><td><code>WaitEvent</code></td><td>「ステート再生」（PlayState）の動きが、アニメーションのイベントを通過するまで待ちます。</td></tr>
+						<tr><td>Tween 再生</td><td><code>Tween</code></td><td>位置、回転、拡大率、不透明度を、時間をかけて変えます。選んだ項目を、すべて同時に動かします。</td></tr>
+						<tr><td>パーティクル追加</td><td><code>AddParticle</code></td><td>パーティクルに名前を付けて置きます。「パーティクル再生」（PlayParticle）を実行するまで、何も出ません。</td></tr>
+						<tr><td>パーティクル再生</td><td><code>PlayParticle</code></td><td>パーティクルの挙動を始めます。前の挙動は粒子を出すのをやめ、出ている粒子は寿命まで残ります。</td></tr>
+						<tr><td>パーティクル停止</td><td><code>StopParticle</code></td><td>粒子を出すのをやめます。出ている粒子は寿命まで残ります。すぐに消すときは「スプライト消去」（RemoveSprite）を使います。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-sound">音声</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>BGM 再生</td><td><code>PlayBgm</code></td><td>BGM を繰り返し再生します。前の BGM は止まります。</td></tr>
+						<tr><td>BGM 停止</td><td><code>StopBgm</code></td><td>BGM を止めます。</td></tr>
+						<tr><td>SE 再生</td><td><code>PlaySe</code></td><td>SE を 1 回再生します。ほかの SE に重なります。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-screen">画面演出</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>画面演出</td><td><code>ScreenEffect</code></td><td>登録した画面演出で、画面全体を隠すか見せます。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h3 id="list-talk">メッセージ</h3>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>画面での名前</th><th>命令</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>メッセージ表示</td><td><code>ShowMessage</code></td><td>メッセージを表示し、送られるまで待ちます。</td></tr>
+						<tr><td>選択肢表示</td><td><code>ShowChoices</code></td><td>問いかけと選択肢を表示し、選んだものの番号を変数に入れます。番号は、上から 1、2、3 です。</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<p>入力値と細かい決まりは、<a href="../documents/06-EventCommands.md">イベント命令</a>と<a href="../documents/08-Variables.md">変数と制御</a>にあります。</p>
+		</main>
+	</div>
+</body>
+</html>

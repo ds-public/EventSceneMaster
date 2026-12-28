@@ -22,6 +22,7 @@ from .editor_dialogs import (
     AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, VariableEditor, confirm,
 )
 from .editor_fields import RowForm
+from .help import AboutDialog, open_page
 from .hud_editor import HudEditor
 from .preferences import preferences
 from .preview import PreviewWindow, show_in_work_area
@@ -34,6 +35,7 @@ from .script import (
 )
 from .script_table import CommandPicker, ScriptTable
 from .start import choose, examine, last, remember
+from .software import load_software
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
 from .theme import THEME, THEMES, application, colors, current_theme, restore_theme, set_theme
@@ -58,6 +60,8 @@ MENU_TIPS = {
     "閉じる": "この画面を閉じます。保存していない変更があれば、保存するか尋ねます",
     "編集": "選んでいる行のコピーや削除と、ブレークポイントの一括削除",
     "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
+    "ヘルプ": "このソフトウェアの情報、使い方、更新の履歴", "このソフトウェアについて": "名称、版、制作者、ライセンスを示します",
+    "マニュアル": "使い方の説明を、ブラウザで開きます", "リリースノート": "更新の履歴を、ブラウザで開きます",
 }
 
 
@@ -290,9 +294,32 @@ class EditorWindow(QWidget):
         self.tips_action.setCheckable(True)
         self.tips_action.setChecked(Tips.enabled)
         self.tips_action.triggered.connect(self.set_tips)
+        menu = self.menu_bar.addMenu("ヘルプ")
+        menu.addAction("このソフトウェアについて", self.show_about)
+        menu.addSeparator()
+        menu.addAction("マニュアル", lambda: self.show_page("マニュアル", "manual"))
+        menu.addAction("リリースノート", lambda: self.show_page("リリースノート", "release_note"))
         put_menu_bar(self.menu_bar, MENU_TIPS)
         # 部品の色が変わり終えてから、画面側で決めている色を付け直す
         QApplication.styleHints().colorSchemeChanged.connect(self._theme_changed, Qt.ConnectionType.QueuedConnection)
+
+    def _software(self):
+        """ソフトウェアの情報。読めなければ、理由を示して None を返す。"""
+        try:
+            return load_software()
+        except ValueError as error:
+            self.status_line.setText(str(error))
+            return None
+
+    def show_about(self):
+        if software := self._software():
+            AboutDialog(self, software).exec()
+
+    def show_page(self, label, name):
+        """付属のページを、既定のブラウザで開く。"""
+        software = self._software()
+        if software and not open_page(getattr(software, name)):
+            self.status_line.setText(f"{label}を開けません: {getattr(software, name)}")
 
     def choose_theme(self, name):
         """配色を変える。すべてのプロジェクトに共通。"""

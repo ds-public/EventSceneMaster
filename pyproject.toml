@@ -4,10 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "event-scene-master"
-version = "0.1.0"
+version = "0.5.0"
 description = "AI と人間が共同でゲームのイベントシーンを作るツール"
 requires-python = ">=3.13"
 authors = [{ name = "DS-Works" }]
+license = "MIT"
+license-files = ["LICENSE.txt", "LICENSE.ja.txt"]
 # 導入する版は requirements.txt で固定する
 
 [tool.setuptools.packages.find]

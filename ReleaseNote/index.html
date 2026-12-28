@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>リリースノート - EventSceneMaster</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="../Manual/style.css">
+	<style>
+		.notes {
+			max-width: 50rem;
+			margin: 0 auto;
+		}
+
+		time {
+			color: var(--weak);
+		}
+	</style>
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>リリースノート</span>
+	</header>
+	<main class="notes">
+		<h1>リリースノート</h1>
+		<!-- 新しい更新を上に加える。同じ版の同じ日付は 1 つにまとめ、時刻は書かない。版を上げる指示がなければ、最も新しい版の下に加える -->
+		<h2>Version 0.5.0</h2>
+		<article>
+			<time datetime="2026-12-28">2026/12/28</time>
+			<ul>
+				<li>「ヘルプ」メニューを加えました。版とライセンス、<a href="../Manual/index.html">マニュアル</a>、このリリースノートを開けます。</li>
+				<li>ライセンスを MIT に定めました。</li>
+				<li><a href="../Manual/gui.html#hud">HUD の編集</a>を加えました。メッセージウィンドウと選択肢の位置、大きさ、文字、色を 4 種類まで作り、命令の「スタイル」で選べます。</li>
+				<li>AI の作業中の画面に、経過時間と<a href="../Manual/ai.html#window">「強制解除」</a>を加えました。</li>
+				<li>プレビューの BGM が、ループの継ぎ目で途切れる不具合を直しました。</li>
+				<li><a href="../Manual/gui.html#variables">変数</a>と、<a href="../Manual/commands.html#control">「もし」「繰り返す」「条件の間繰り返す」</a>を加えました。ラベルと Goto は廃止しました。</li>
+				<li>文の中の変数の書き方を、<code>%名前%</code> から <code>{名前}</code> に変えました。以前のスクリプトは、読み込むときに直します。</li>
+				<li><a href="../Manual/preview.html#breakpoints">ブレークポイント</a>、一時停止、実行中の行と表示中の画像の表示を加えました。</li>
+				<li>表の右クリックのメニュー、行のドラッグ、行の複製、「編集」メニューを加えました。</li>
+				<li>「Tween 再生」の 1 行で、位置、回転、拡大率、不透明度をまとめて動かせるようにしました。</li>
+				<li>パーティクルの再生と、アニメーションの重ね合わせ、ステートの再生の命令を加えました。</li>
+				<li><a href="../Manual/gui.html#effects">画面演出</a>に、真円と楕円の形と、境目のぼかしを加えました。</li>
+				<li>解像度の設定と、プレビューの大きさの選択を加えました。</li>
+				<li><a href="../Manual/commands.html#timing">命令の動き方</a>をアイコンで示し、「待機」で待つかを行ごとに選べるようにしました。</li>
+				<li>AI の作業の後に内容を読み込めないとき、編集画面を閉じられるようにしました。</li>
+			</ul>
+		</article>
+		<h2>Version 0.1.0</h2>
+		<article>
+			<time datetime="2026-12-27">2026/12/27</time>
+			<ul>
+				<li>命令を表に並べて場面を作る、今の編集画面と再生の仕組みに作り直しました。</li>
+				<li>素材を複製せず、置いてある場所を登録する方式にしました。</li>
+				<li>スプライトとパーティクルを、登録した一覧でプレビューできるようにしました。</li>
+				<li>部品の説明（TIPS）と、明るい配色、暗い配色の切り替えを加えました。</li>
+			</ul>
+		</article>
+		<article>
+			<time datetime="2026-12-26">2026/12/26</time>
+			<ul>
+				<li>起動時に、最近開いたプロジェクトから選ぶ画面を加えました。</li>
+				<li>設定と作業用のファイルを、ツールのフォルダの <code>.system</code> に保存するようにしました。</li>
+			</ul>
+		</article>
+	</main>
+</body>
+</html>

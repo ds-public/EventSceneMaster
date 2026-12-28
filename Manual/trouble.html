@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>困ったとき - EventSceneMaster マニュアル</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>マニュアル</span>
+	</header>
+	<div class="page">
+		<nav aria-label="目次">
+			<ul>
+				<li><a href="index.html">はじめに</a></li>
+				<li><a href="gui.html">画面で場面を作る</a></li>
+				<li><a href="commands.html">命令を使う</a></li>
+				<li><a href="preview.html">プレビューで確かめる</a></li>
+				<li><a href="export.html">ゲームに出力する</a></li>
+				<li><a href="ai.html">AI と作る</a></li>
+				<li><a href="trouble.html" aria-current="page">困ったとき</a></li>
+				<li><a href="../ReleaseNote/index.html">リリースノート</a></li>
+			</ul>
+		</nav>
+		<main>
+			<h1>困ったとき</h1>
+			<h2 id="start">起動しない</h2>
+			<ul>
+				<li>最初に <code>setup.bat</code> を実行してください。フォルダを移した後と、Python を更新した後にも必要です。</li>
+				<li>Python が見つからない場合は、Python 3.13 以上を導入し、PATH に登録してください。</li>
+				<li><code>setup.bat</code> がライブラリを導入できない場合は、インターネット接続を確かめ、もう一度実行してください。</li>
+			</ul>
+			<h2 id="assets">素材が見つからない</h2>
+			<p>一覧で色が変わっている素材は、ファイルが見つかりません。「素材のフォルダ…」の場所と、素材の「設定」にあるファイルを確かめてください。</p>
+			<h2 id="deploy">デプロイできない</h2>
+			<ul>
+				<li>左下に問題の件数が出ていれば、押して該当する行を直してください。</li>
+				<li>出力したファイルを後から変えていると、上書きせずに止まります。別の場所に出力するか、必要な変更を控えてから、以前の <code>EventScenes</code> フォルダを移してください。</li>
+			</ul>
+			<h2 id="stopped">プレビューが途中で止まる</h2>
+			<ul>
+				<li>エラーが出ていれば、示された行を直してください。</li>
+				<li>起点ではないスクリプトを直接再生すると、前のスクリプトで出した画像や変数がなく、エラーになることがあります。起点から再生してください。</li>
+				<li>ブレークポイントで止まった場合は、「続ける」を押すと進みます。</li>
+			</ul>
+			<h2 id="working">「AI が作業中です」のまま戻らない</h2>
+			<p>AI の作業が残っています。待たずに戻すには「強制解除」を押し、「解除する」を選びます。AI が確定していない編集は失われます。</p>
+			<h2 id="backup">保存せずに終了してしまった</h2>
+			<p>一定の間隔でバックアップを取っています。次に開いたとき、読み込むかを尋ねます。間隔が「無し」の場合は残りません。</p>
+			<h2 id="help">マニュアルが開かない</h2>
+			<p>「ヘルプ」から開けない場合は、このツールのフォルダの <code>Manual/index.html</code> を、ブラウザで直接開いてください。</p>
+		</main>
+	</div>
+</body>
+</html>

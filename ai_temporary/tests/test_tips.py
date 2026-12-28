@@ -16,9 +16,11 @@ from event_scene_master import start, tips
 from event_scene_master.commands import COMMANDS
 from event_scene_master.editor import EditorWindow
 from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings
+from event_scene_master.help import AboutDialog, LicenseDialog
 from event_scene_master.hud_editor import HudEditor
 from event_scene_master.preview import PreviewWindow
 from event_scene_master.script_table import CommandPicker
+from event_scene_master.software import load_software
 from event_scene_master.system_folder import VARIABLE
 from event_scene_master.theme import application
 from runtime_support import project, row, script
@@ -69,7 +71,8 @@ class TipsTest(unittest.TestCase):
                    AssetPicker(editor, document, root, "sounds", "se"), AssetSettings(editor, document, root, "音"),
                    EffectEditor(editor, document), HudEditor(editor, document), ResolutionSettings(editor, document), NameEditor(editor, editor.names, None),
                    CommandPicker(editor.names, editor), PreviewWindow(self.store), start.Start([str(root)], editor),
-                   start.Describe(editor), start.NewProject(editor, self.root)]
+                   start.Describe(editor), start.NewProject(editor, self.root),
+                   AboutDialog(editor, load_software()), LicenseDialog(editor, load_software())]
         for window in windows:
             with self.subTest(type(window).__name__):
                 self.assertEqual([(type(item).__name__, getattr(item, "text", str)()) for item in window.findChildren(QWidget)

@@ -14,6 +14,7 @@ from .commands import describe
 from .deploy import deploy, read_deployment
 from .project_file import project_root
 from .script import EFFECT_DEFAULTS, KINDS, MOTIONS, SHAPES, ContractError, read_json, variable_uses
+from .software import version
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
 
@@ -33,6 +34,7 @@ def _parse(argv):
                         help="制作プロジェクトのフォルダか、その管理ファイル（*.esm.json）。editor だけは、省くと一覧から選ぶ")
     parser.add_argument("--session", default=os.environ.get("EVENT_SCENE_MASTER_SESSION"),
                         help="session-start で返された作業トークン")
+    parser.add_argument("--version", action="version", version=f"EventSceneMaster {version()}", help="版を示す")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def add(name, description, *positional):

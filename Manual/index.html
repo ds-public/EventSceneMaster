@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>はじめに - EventSceneMaster マニュアル</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>マニュアル</span>
+	</header>
+	<div class="page">
+		<nav aria-label="目次">
+			<ul>
+				<li><a href="index.html" aria-current="page">はじめに</a></li>
+				<li><a href="gui.html">画面で場面を作る</a></li>
+				<li><a href="commands.html">命令を使う</a></li>
+				<li><a href="preview.html">プレビューで確かめる</a></li>
+				<li><a href="export.html">ゲームに出力する</a></li>
+				<li><a href="ai.html">AI と作る</a></li>
+				<li><a href="trouble.html">困ったとき</a></li>
+				<li><a href="../ReleaseNote/index.html">リリースノート</a></li>
+			</ul>
+		</nav>
+		<main>
+			<h1>はじめに</h1>
+			<p>EventSceneMaster は、ゲームのイベントシーンを作るツールです。命令を上から順に並べて、画像、台詞、音声、画面演出を進めます。できた場面は、ゲームで読み込める JSON に出力します。</p>
+			<p>AI がコマンドで場面を組み立て、人間が画面で確かめながら直せます。どちらも同じデータを扱います。</p>
+			<figure>
+				<a href="images/window.png"><img src="images/window.png" alt="編集画面。左にスクリプトと素材の一覧、中央に命令の表、右に入力欄が並ぶ"></a>
+				<figcaption>編集画面。見本の「森への旅立ち」を開いたところ</figcaption>
+			</figure>
+			<p class="note">ゲームの中で場面を再生するプログラムと、素材をゲームに入れる処理は含みません。このツールの再生は、動きを確かめるためのものです。</p>
+			<h2 id="setup">導入</h2>
+			<p>必要なものは、Windows 11、Python 3.13 以上、インターネット接続です。</p>
+			<ol>
+				<li><a href="https://www.python.org/">Python</a> を導入し、PATH に登録します。</li>
+				<li>このツールのフォルダにある <code>setup.bat</code> をダブルクリックします。このフォルダの中だけに、必要なライブラリを導入します。</li>
+				<li>「準備が完了しました。」と表示されれば終わりです。</li>
+			</ol>
+			<p>フォルダを移動した場合と、Python を更新した場合は、<code>setup.bat</code> をもう一度実行してください。</p>
+			<h2 id="start">起動</h2>
+			<p><code>esm-gui.bat</code> をダブルクリックし、プロジェクトを選びます。プロジェクトは、1 つのゲームのイベントシーンをまとめるフォルダです。<code>*.esm.json</code> を <code>esm-gui.bat</code> へドラッグしても開けます。</p>
+			<figure>
+				<a href="images/start.png"><img src="images/start.png" alt="プロジェクトを選ぶ画面。最近開いたものの一覧と、作成や選択のボタンが並ぶ"></a>
+				<figcaption>プロジェクトを選ぶ画面</figcaption>
+			</figure>
+			<h3 id="sample">見本を開く</h3>
+			<p>「リストに無い既存のプロジェクトフォルダを選ぶ」を押し、<code>Samples/EventScene</code> の <code>EventScene.esm.json</code> を選びます。短い会話の場面と、演出、動き、音声、パーティクルなどを 1 つずつ確かめる場面が入っています。変えて試す場合は、先に <code>Samples</code> フォルダごと別の場所へコピーしてください。</p>
+			<h3 id="new-project">新しく作る</h3>
+			<ol>
+				<li>「新規にプロジェクトを作成する」を押し、フォルダを作る場所を選びます。</li>
+				<li>プロジェクト名、フォルダ名、解像度を決めます。解像度は、最初は 640×360 です。</li>
+				<li>開いたら「素材のフォルダ…」で、画像と音声の置き場所を決めます。</li>
+			</ol>
+			<h3 id="project-list">リストの操作</h3>
+			<p>最近開いた 10 件まで表示します。右クリックか「…」で、名前と説明の設定や、リストからの削除ができます。削除しても、フォルダとファイルは残ります。</p>
+			<p>「最後に開いたプロジェクトを自動で開く」にチェックを入れると、次の起動からこの画面を省きます。後から開くときは、「ファイル」の「プロジェクトを開く…」を選びます。</p>
+			<h2 id="assets">使う素材</h2>
+			<p>素材は別のツールで作ります。EventSceneMaster は素材を複製せず、置いてある場所を登録します。</p>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>素材</th><th>作るツール</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>複合スプライト、パーティクル</td><td>SpriteMaster</td></tr>
+						<tr><td>効果音（SE）</td><td>RetroSoundMaster など。WAV か Ogg</td></tr>
+						<tr><td>BGM、短い曲（Jingle）</td><td>RetroMusicMaster など。WAV か Ogg</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<h2 id="flow">作業の流れ</h2>
+			<ol>
+				<li><a href="gui.html#assets">素材を登録します</a>。</li>
+				<li><a href="gui.html#scripts">スクリプトを作り</a>、<a href="commands.html">命令</a>を並べます。</li>
+				<li><a href="preview.html">プレビュー</a>で確かめます。</li>
+				<li>保存し、<a href="export.html">ゲームに出力します</a>。</li>
+			</ol>
+			<p>最初から <a href="ai.html">AI に頼み</a>、できた場面を画面で直すこともできます。</p>
+			<h2 id="files">プロジェクトのフォルダ</h2>
+			<pre><code>MyGame/
+├── MyGame.esm.json      プロジェクトの管理ファイル
+├── .EventSceneMaster/   編集用の原本
+└── TextConversion/      画面に表示する命令名の表（使う場合）</code></pre>
+			<p><code>.EventSceneMaster</code> には編集中の原本が入っています。消さないでください。素材のフォルダは、プロジェクトのフォルダから見た相対パスで記録します。まとめて移すと、そのまま使えます。</p>
+			<p>最近開いたプロジェクトや配色などの設定は、このツールのフォルダの <code>.system</code> に保存します。プロジェクトと出力したファイルを除き、ツールのフォルダの外には情報を残しません。</p>
+		</main>
+	</div>
+</body>
+</html>

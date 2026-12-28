@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>画面で場面を作る - EventSceneMaster マニュアル</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>マニュアル</span>
+	</header>
+	<div class="page">
+		<nav aria-label="目次">
+			<ul>
+				<li><a href="index.html">はじめに</a></li>
+				<li><a href="gui.html" aria-current="page">画面で場面を作る</a></li>
+				<li><a href="commands.html">命令を使う</a></li>
+				<li><a href="preview.html">プレビューで確かめる</a></li>
+				<li><a href="export.html">ゲームに出力する</a></li>
+				<li><a href="ai.html">AI と作る</a></li>
+				<li><a href="trouble.html">困ったとき</a></li>
+				<li><a href="../ReleaseNote/index.html">リリースノート</a></li>
+			</ul>
+		</nav>
+		<main>
+			<h1>画面で場面を作る</h1>
+			<p>左でスクリプトと素材を選び、中央の表に命令を並べ、右の欄で値を決めます。部品にマウスを重ねると説明（TIPS）が出ます。右下の「TIPS」で消せます。</p>
+			<h2 id="assets">素材を登録する</h2>
+			<ol>
+				<li>「素材のフォルダ…」で、スプライトと音声の置き場所を決めます。最初に 1 回だけ行います。</li>
+				<li>左下のタブで「スプライト」「SE」「BGM」「Jingle」を選び、「登録」を押します。</li>
+				<li>候補からファイルを選び、識別名を付けます。命令では、この名前で素材を選びます。</li>
+			</ol>
+			<p>登録した画像は、左下のプレビューで動きを確かめられます。音声は「試聴」で鳴らせます。登録を消しても、ファイルは消えません。使用中の素材は消せません。</p>
+			<h2 id="scripts">スクリプトを作る</h2>
+			<p>場面はスクリプトに分けて作ります。左上の「追加」で作り、「設定」で ID と、イベントの起点にするかを決めます。</p>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>一覧の分類</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>イベントの起点</td><td>ゲームから呼び出す場面</td></tr>
+						<tr><td>途中のスクリプト</td><td>「飛ぶ」（Jump）で移る先</td></tr>
+						<tr><td>サブルーチン</td><td>「呼ぶ」（Call）で呼ぶ共通の部分</td></tr>
+						<tr><td>どこからも使われていない</td><td>起点でも、移る先でもないもの</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<p>チェックを外したスクリプトは、ゲームに出力しません。</p>
+			<h2 id="rows">命令を並べる</h2>
+			<p>「命令を追加」を押して選ぶと、選んでいる行の下に入ります。値は右の欄で変え、すぐに反映されます。メモは表に直接書けます。</p>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>キー</th><th>動作</th></tr>
+					</thead>
+					<tbody>
+						<tr><td><kbd>Insert</kbd></td><td>命令を追加</td></tr>
+						<tr><td><kbd>Delete</kbd></td><td>削除</td></tr>
+						<tr><td><kbd>Alt</kbd> + <kbd>↑</kbd>、<kbd>Alt</kbd> + <kbd>↓</kbd></td><td>行を移す</td></tr>
+						<tr><td><kbd>Ctrl</kbd> + <kbd>C</kbd>、<kbd>Ctrl</kbd> + <kbd>X</kbd>、<kbd>Ctrl</kbd> + <kbd>V</kbd></td><td>コピー、切り取り、貼り付け</td></tr>
+						<tr><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td><td>複製</td></tr>
+						<tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd>、<kbd>Ctrl</kbd> + <kbd>Y</kbd></td><td>元に戻す、やり直し</td></tr>
+						<tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>保存</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<ul>
+				<li>左ボタンのドラッグで、行を移します。<kbd>Esc</kbd> でやめます。</li>
+				<li>右ボタンのドラッグか、<kbd>Ctrl</kbd> や <kbd>Shift</kbd> を押しながらのクリックで、複数の行を選びます。</li>
+				<li>右クリックのメニューで、コピー、複製、挿入、「別の命令に変える…」などを選べます。</li>
+			</ul>
+			<p>誤りのある行は色が変わり、理由を示します。左下の件数を押すと、次の誤りへ移ります。誤りが残っていても保存できますが、出力はできません。</p>
+			<h2 id="variables">変数を決める</h2>
+			<p>ゲームと受け渡す値は「変数…」で定義します。これを<strong>外部変数</strong>と呼びます。イベントの間だけ使う<strong>作業変数</strong>は、「変数に代入」などで名前を書くと作られます。使い方は<a href="commands.html#variables">命令を使う</a>に示します。</p>
+			<h2 id="effects">画面演出を作る</h2>
+			<p>「画面演出…」で、暗転のような、画面全体を隠す演出を作ります。色、動き、形（四角、真円、楕円）、境目のぼかし、時間を決め、その場で試せます。「画面演出」の命令で、隠すか見せるかを選んで使います。</p>
+			<h2 id="hud">HUD を編集する</h2>
+			<p>「HUD の編集…」で、プレビューに出すメッセージウィンドウと選択肢の、位置、大きさ、文字、色を決めます。</p>
+			<figure>
+				<a href="images/hud.png"><img src="images/hud.png" alt="HUD の編集画面。左の画面でウィンドウを選び、右の欄で値を変える"></a>
+				<figcaption>メッセージウィンドウを選んだところ</figcaption>
+			</figure>
+			<ul>
+				<li>クリックで選び、ドラッグで動かします。端の印で大きさを変えます。矢印キーでも動かせます。</li>
+				<li>「グリッドに揃える」がオンの間は、8 px ごとに揃います。</li>
+				<li>スタイルは 0 から 3 までの 4 種類です。命令の「スタイル」で選びます。指定しなければ 0 を使います。</li>
+			</ul>
+			<p class="note">これはプレビュー用の設定です。ゲームに出力するのはスタイルの番号だけです。ゲームでの実際の形は、ゲームの側で番号ごとに決めます。</p>
+			<h2 id="settings">そのほかの設定</h2>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>場所</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td>解像度…</td><td>画面の広さ。位置の値の基準になる</td></tr>
+						<tr><td>命令の名前…</td><td>画面に出る命令や入力欄の名前</td></tr>
+						<tr><td>「ファイル」の「バックアップ間隔」</td><td>保存していない変更を、異常終了に備えて残す間隔。最初は 10 分</td></tr>
+						<tr><td>「表示」</td><td>明るい配色と暗い配色、TIPS の表示</td></tr>
+						<tr><td>「ヘルプ」</td><td>ソフトウェアの版とライセンス、このマニュアル、リリースノート</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</main>
+	</div>
+</body>
+</html>

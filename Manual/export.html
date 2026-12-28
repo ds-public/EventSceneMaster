@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>ゲームに出力する - EventSceneMaster マニュアル</title>
+	<link rel="icon" href="../event_scene_master/event_scene_master.png">
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<header>
+		<img src="../event_scene_master/event_scene_master.png" alt="">
+		<strong>EventSceneMaster</strong>
+		<span>マニュアル</span>
+	</header>
+	<div class="page">
+		<nav aria-label="目次">
+			<ul>
+				<li><a href="index.html">はじめに</a></li>
+				<li><a href="gui.html">画面で場面を作る</a></li>
+				<li><a href="commands.html">命令を使う</a></li>
+				<li><a href="preview.html">プレビューで確かめる</a></li>
+				<li><a href="export.html" aria-current="page">ゲームに出力する</a></li>
+				<li><a href="ai.html">AI と作る</a></li>
+				<li><a href="trouble.html">困ったとき</a></li>
+				<li><a href="../ReleaseNote/index.html">リリースノート</a></li>
+			</ul>
+		</nav>
+		<main>
+			<h1>ゲームに出力する</h1>
+			<p>「デプロイ」を押し、出力先のフォルダを選びます。先に変更を保存し、出力先に <code>EventScenes</code> フォルダを作ります。</p>
+			<h2 id="files">出力されるもの</h2>
+			<div class="table">
+				<table>
+					<thead>
+						<tr><th>ファイル</th><th>内容</th></tr>
+					</thead>
+					<tbody>
+						<tr><td><code>EventSceneSettings.json</code></td><td>共通の設定と、イベントの起点</td></tr>
+						<tr><td><code>EventSceneAssets.json</code></td><td>素材の ID、種別、相対パス</td></tr>
+						<tr><td><code>EventSceneEffects.json</code></td><td>画面演出</td></tr>
+						<tr><td><code>EventSceneVariables.json</code></td><td>外部変数の名前、既定値、書き換えの可否</td></tr>
+						<tr><td><code>EventSceneScripts/</code></td><td>スクリプト。1 つずつフォルダに分ける</td></tr>
+					</tbody>
+				</table>
+			</div>
+			<ul>
+				<li>画像と音声は含みません。ゲームに入れる処理は、別に用意してください。</li>
+				<li>メモとブレークポイントは含みません。</li>
+				<li>スクリプトの一覧でチェックを外したものは含みません。</li>
+			</ul>
+			<h2 id="again">もう一度出力する</h2>
+			<p>以前の出力は、作ったときのままなら置き換えます。出力したファイルを後から変えていた場合は、上書きせずに止まります。</p>
+			<h2 id="game">ゲーム側で用意するもの</h2>
+			<p>JSON を読んで命令を順に実行するプログラムが必要です。メッセージウィンドウと選択肢の形は、スタイルの番号（0 から 3）ごとに決めてください。形式と動作の決まりは、<a href="../documents/02-Specification.md">仕様書</a>、<a href="../documents/06-EventCommands.md">イベント命令</a>、<a href="../documents/07-AnimationPlayback.md">アニメーションの再生</a>、<a href="../documents/08-Variables.md">変数と制御</a>にあります。</p>
+			<h2 id="command">コマンドで出力する</h2>
+			<pre><code>.\esm.bat --project （プロジェクトの場所） deploy --output （ゲームのフォルダ）</code></pre>
+		</main>
+	</div>
+</body>
+</html>

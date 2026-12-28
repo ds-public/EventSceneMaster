@@ -26,9 +26,8 @@ EventSceneMaster は、ゲームのイベントシーンのスクリプトを作
 
 RetroSoundMaster などのほかのツールに揃える。
 
-- 利用者向けのフォルダは、単語の先頭を大文字にする（`Samples`）。
+- 利用者向けのフォルダは、単語の先頭を大文字にする（`Samples`、`Manual`、`ReleaseNote`）。
 - 開発用と内部用のフォルダは小文字にし、単語は `_` でつなぐ（`documents`、`ai_temporary`）。本体は、`src` を挟まずに `event_scene_master` へ置く。
-- `Manual/`、`ReleaseNote/`、ライセンスファイルは、人間から指示があるまで作らない。
 
 ## 開発用のファイルの置き場所
 
@@ -40,8 +39,9 @@ RetroSoundMaster などのほかのツールに揃える。
 
 ## 更新のたびに行うこと
 
-- 画面、操作、コマンドが変わった場合は、`documents/` の仕様書と `README.md` の該当する説明を直す。
-- バージョンは、人間から上げる指示があったときだけ変える。`SoftwareInfo.json` と `pyproject.toml` の `version` を同じ値にする。
+- 画面、操作、コマンドが変わった場合は、`documents/` の仕様書と `README.md` の該当する説明と、[マニュアル](Manual/index.html) の該当するページを直す。見た目が変わった場合は、`Manual/images/` の画像も撮り直す。
+- [リリースノート](ReleaseNote/index.html) の、最も新しい版の見出しのすぐ下に、日付（`yyyy/mm/dd`）と更新内容を加える。時刻は書かない。同じ版に同じ日付があれば、その一覧の先頭に加える。
+- バージョンは、人間から上げる指示があったときだけ変える。`SoftwareInfo.json` と `pyproject.toml` の `version` を同じ値にし、リリースノートのいちばん上に新しい版の見出しを加える。
 
 ## 情報の保存先
 
