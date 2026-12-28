@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .assets import AssetError, AssetLibrary
+from .hud import default_styles, styles
 from .particles import Emissions, read_asset
 from .preferences import preferences
 from .preview_audio import QtAudio
@@ -197,6 +198,11 @@ def outlined(image, thickness):
     return result
 
 
+def _blended(color, other, rate):
+    """color を other に rate だけ近づけた色。不透明度は color のまま。"""
+    return QColor(*(round(first + (second - first) * rate) for first, second in zip(color.getRgb()[:3], other.getRgb()[:3])), color.alpha())
+
+
 class PreviewCanvas(QWidget):
     """仮想ピクセルで描画し、縦横比を保って中央に示す。余った領域は黒く塗る。"""
 
@@ -208,6 +214,9 @@ class PreviewCanvas(QWidget):
     def __init__(self, width, height, parent=None):
         super().__init__(parent)
         self.virtual_size = (width, height)
+        # HUD のスタイルと、メッセージウィンドウと選択肢で使う番号
+        self.hud = default_styles({"width": width, "height": height})
+        self.hud_style = {"message": 0, "choices": 0}
         self.zoom = 0
         self.outline = None
         self.setMinimumSize(192, 108)
@@ -241,8 +250,9 @@ class PreviewCanvas(QWidget):
         self.update()
 
     def set_prompt(self, prompt):
-        """メッセージか選択肢。prompt は speaker、text、choices（選択肢でなければ None）を持つ。"""
-        prompt = prompt or {"speaker": "", "text": None, "choices": None}
+        """メッセージか選択肢。prompt は speaker、text、choices（選択肢でなければ None）と、スタイルの番号を持つ。"""
+        prompt = prompt or {"speaker": "", "text": None, "choices": None, "messageStyle": 0, "choiceStyle": 0}
+        self.hud_style = {"message": prompt["messageStyle"], "choices": prompt["choiceStyle"]}
         self.speaker, self.choices = prompt["speaker"], prompt["choices"] or []
         self._set_message(prompt["text"] if prompt["text"] or not self.choices else None)
 
@@ -319,7 +329,7 @@ class PreviewCanvas(QWidget):
                 sprite.paint(painter, pose, self.motions.get(name), self.now)
             painter.restore()
             painter.restore()
-            self._draw_input(painter, width, height)
+            self._draw_input(painter)
             if self.screen is not None:
                 paint_screen(painter, self.screen, QRectF(0, 0, width, height))
             if self.outline is not None:
@@ -328,49 +338,56 @@ class PreviewCanvas(QWidget):
             painter.end()
         return frame
 
-    def _draw_input(self, painter, width, height):
+    def _draw_input(self, painter):
+        """メッセージウィンドウと選択肢を、HUD のスタイルで描く。"""
         self._buttons = []
-        margin = max(4, width // 32)
-        font = QFont(self.font())
-        font.setPixelSize(max(10, height // 15))
-        painter.setFont(font)
-        painter.setPen(QColor("white"))
-        if self.message is not None:
-            box = QRectF(margin, height * .66, width - 2 * margin, height * .34 - margin)
-            painter.fillRect(box, QColor(18, 24, 38, 236))
-            if self.speaker:
-                name_width = min(width - 2 * margin, painter.fontMetrics().horizontalAdvance(self.speaker) + 2 * margin)
-                name_height = painter.fontMetrics().height() + 4
-                name_box = QRectF(margin, box.top() - name_height, name_width, name_height)
-                painter.fillRect(name_box, QColor(40, 56, 88, 246))
-                painter.drawText(name_box, Qt.AlignmentFlag.AlignCenter, self.speaker)
-            flags = Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignTop
+        for kind, draw in (("message", self._draw_message if self.message is not None else None),
+                           ("choices", self._draw_choices if self.choices else None)):
+            if draw is None:
+                continue
+            style = self.hud[kind][self.hud_style[kind]]
+            font = QFont(self.font())
+            font.setPixelSize(style["fontSize"])
+            painter.save()
+            painter.setFont(font)
+            painter.setPen(QColor(*rgba(style["textColor"])))
+            draw(painter, QRectF(*(style[name] for name in ("x", "y", "width", "height"))), style)
+            painter.restore()
+
+    def _draw_message(self, painter, box, style):
+        size, back = style["fontSize"], QColor(*rgba(style["color"]))
+        margin = max(4, size * 5 / 6)
+        painter.fillRect(box, back)
+        if self.speaker:
+            metrics = painter.fontMetrics()
+            high = metrics.height() + 4
+            # 上に余地がなければ、ウィンドウの下に付ける
+            place = QRectF(box.x(), box.top() - high if box.top() >= high else box.bottom(),
+                           min(box.width(), metrics.horizontalAdvance(self.speaker) + 2 * margin), high)
+            painter.fillRect(place, _blended(back, painter.pen().color(), .12))
+            painter.drawText(place, Qt.AlignmentFlag.AlignCenter, self.speaker)
+        painter.setClipRect(box)
+        guide = QRectF(0, 0, size * 2.5, size * 7 / 6)
+        guide.moveBottomRight(box.bottomRight() - QPointF(margin, margin) / 2)
+        flags = Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignTop
+        painter.drawText(box.adjusted(margin, margin / 2, -margin, -margin / 2), flags, self.visible_message)
+        if self.message_waiting and not self.choices:
+            painter.fillRect(guide, QColor("#344969"))
+            painter.setPen(QColor("white"))
+            painter.drawText(guide, Qt.AlignmentFlag.AlignCenter, "Enter")
+
+    def _draw_choices(self, painter, area, style):
+        """範囲の上から並べる。収まらなければ、1 つずつの高さを縮める。"""
+        size, back = style["fontSize"], QColor(*rgba(style["color"]))
+        line = min(max(20, size * 15 / 8), area.height() / len(self.choices))
+        for index, choice in enumerate(self.choices):
+            box = QRectF(area.x(), area.y() + index * line, area.width(), max(1.0, line - 2))
+            self._buttons.append((box, index))
+            painter.fillRect(box, back)
             painter.save()
             painter.setClipRect(box)
-            guide_width = max(40, width / 11)
-            guide_height = max(14, height / 13)
-            guide = QRectF(box.right() - guide_width - margin / 2,
-                           box.bottom() - guide_height - margin / 2, guide_width, guide_height)
-            painter.drawText(box.adjusted(margin, margin / 2, -margin, guide.top() - box.bottom() - 2),
-                             flags, self.visible_message)
-            if self.message_waiting and not self.choices:
-                painter.fillRect(guide, QColor("#344969"))
-                painter.drawText(guide, Qt.AlignmentFlag.AlignCenter, "Enter")
+            painter.drawText(box.adjusted(max(4, size * 5 / 6), 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, f"{index + 1}. {choice['text']}")
             painter.restore()
-        if self.choices:
-            # 問いかけの文があれば、その上に収める。中ほどに立つ人物の顔を隠さないよう、上端に寄せる
-            room = height * (.64 if self.message is not None else 1)
-            line = min(max(20, height // 8), (room - margin) / len(self.choices))
-            top = margin if self.message is not None else (room - line * len(self.choices)) / 2
-            for index, choice in enumerate(self.choices):
-                box = QRectF(width * .15, top + index * line, width * .7, max(1.0, line - 2))
-                self._buttons.append((box, index))
-                painter.fillRect(box, QColor(36, 50, 76, 246))
-                painter.save()
-                painter.setClipRect(box)
-                painter.drawText(box.adjusted(margin, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter,
-                                 f"{index + 1}. {choice['text']}")
-                painter.restore()
 
     def _viewport(self):
         """絵を置く範囲。倍率は、Windows の拡大率によらず、モニターのピクセルを単位とする。"""
@@ -646,6 +663,7 @@ class PreviewWindow(QWidget):
         if self.canvas.virtual_size != (size["width"], size["height"]):
             self.canvas.virtual_size = size["width"], size["height"]
             self._fit_zoom()
+        self.canvas.hud = styles(snapshot["shared"])
         self._library = AssetLibrary(self.store.root, snapshot["shared"])
         self.variables.define(snapshot["shared"]["variables"])
         self.engine = EventRuntime([entry["script"] for entry in snapshot["scripts"]], snapshot["shared"], emit=self._event,

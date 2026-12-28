@@ -10,6 +10,7 @@ import math
 from pathlib import PureWindowsPath
 import re
 
+from . import hud
 from .commands import COMMANDS, RETIRED, TWEEN_DEFAULTS, TWEEN_PROPERTIES, unused, value, values
 from .state_machine import fits
 from .variables import names_in, rename_in, text_problem, upgraded_name, upgraded_text, valid_name
@@ -181,11 +182,16 @@ def check_resolution(value):
 
 def new_shared():
     return {"formatVersion": 1, "resolution": dict(zip(("width", "height"), DEFAULT_RESOLUTION)), "settings": {"viewportPivot": {"x": 0.5, "y": 0}, "executionLimits": dict(LIMITS)},
-            "assets": {}, "effects": {}, "variables": {}, "events": [], "roots": {"sprites": "", "sounds": ""}}
+            "assets": {}, "effects": {}, "variables": {}, "events": [], "roots": {"sprites": "", "sounds": ""}, "hud": hud.new_hud()}
 
 
 def check_shared(data):
-    """共有データの形式と値を確かめて返す。以前の外部の値と、今は使えない文字を含む変数の名前は、その場で直す。"""
+    """共有データの形式と値を確かめて返す。以前の外部の値と、今は使えない文字を含む変数の名前は、その場で直す。
+
+    HUD がない以前のデータには、編集していない HUD を加える。
+    """
+    if isinstance(data, dict):
+        data.setdefault("hud", hud.new_hud())
     if isinstance(data, dict) and "variables" not in data and isinstance(data.get("previewValues"), dict):
         data["variables"] = {name: {"value": item, "readOnly": False, "memo": ""} for name, item in data.pop("previewValues").items()}
     if isinstance(data, dict) and isinstance(data.get("variables"), dict):
@@ -214,6 +220,7 @@ def check_shared(data):
         check_effect(name, item)
     for name, item in data["variables"].items():
         check_variable(name, item)
+    check_hud(data["hud"])
     if data["roots"].keys() != {"sprites", "sounds"} or not all(isinstance(item, str) for item in data["roots"].values()):
         fail("invalid_shared", "/roots", "素材のルートフォルダには sprites と sounds を指定してください。")
     if any(PureWindowsPath(item).anchor for item in data["roots"].values()):
@@ -222,6 +229,29 @@ def check_shared(data):
     if not isinstance(events, list) or not all(isinstance(item, str) for item in events) or len(set(events)) != len(events):
         fail("invalid_shared", "/events", "イベントの起点は、重複しない ID の配列で指定してください。")
     return data
+
+
+def check_hud(data):
+    if not isinstance(data, dict) or data.keys() != set(hud.KINDS) or not all(
+            isinstance(items, list) and len(items) == hud.STYLES for items in data.values()):
+        fail("invalid_hud", "/hud", f"HUD には、message と choices のスタイルが {hud.STYLES} つずつ必要です。")
+    for kind, items in data.items():
+        for index, item in enumerate(items):
+            if item is not None:
+                check_hud_style(kind, index, item)
+    return data
+
+
+def check_hud_style(kind, index, item):
+    path, whole = f"/hud/{kind}/{index}", lambda name, low, high: type(item[name]) is int and low <= item[name] <= high
+    if not isinstance(item, dict) or item.keys() != set(hud.KEYS):
+        fail("invalid_hud", path, "HUD のスタイルには、次の項目が必要です: " + "、".join(hud.KEYS))
+    if not all(whole(name, -MAX_RESOLUTION, MAX_RESOLUTION) for name in ("x", "y")) \
+            or not all(whole(name, hud.MINIMUM_SIZE, MAX_RESOLUTION) for name in ("width", "height")):
+        fail("invalid_hud", path, f"HUD の位置と大きさは、整数で指定してください。大きさは {hud.MINIMUM_SIZE} から {MAX_RESOLUTION} までです。")
+    if not whole("fontSize", 1, hud.MAXIMUM_FONT) or not color(item["color"]) or not color(item["textColor"]):
+        fail("invalid_hud", path, f"HUD の文字の大きさ（1 から {hud.MAXIMUM_FONT} までの整数）と色（#AARRGGBB）を確かめてください。")
+    return item
 
 
 def check_asset(name, item):

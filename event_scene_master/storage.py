@@ -9,10 +9,10 @@ from time import monotonic, sleep, time
 from uuid import uuid4
 
 from .assets import ROOTS, AssetLibrary
-from . import project_file, working
+from . import hud, project_file, working
 from .process_owner import process_identity
 from .script import (
-    Checker, ContractError, check_asset, check_effect, check_resolution, check_script, check_shared, check_variable, fail, new_shared, read_json,
+    Checker, ContractError, check_asset, check_effect, check_hud_style, check_resolution, check_script, check_shared, check_variable, fail, new_shared, read_json,
     references, write_json,
 )
 from .text_conversion import TEXT_CONVERSIONS, create_text_conversion
@@ -482,6 +482,14 @@ class ProjectStore:
         def update(scripts, shared):
             shared["effects"][effect_id] = check_effect(effect_id, effect)
             return {"effectId": effect_id, **effect}
+        return self._edit(token, update)
+
+    def set_hud_style(self, token: str, kind: str, index: int, changes: dict | None) -> dict:
+        """HUD のスタイルの、渡した項目だけを変える。None なら既定に戻す。"""
+        def update(scripts, shared):
+            style = None if changes is None else check_hud_style(kind, index, {**hud.styles(shared)[kind][index], **changes})
+            shared["hud"] = hud.replaced(shared["hud"], kind, index, style)
+            return {"kind": kind, "style": index, "edited": style is not None, **hud.styles(shared)[kind][index]}
         return self._edit(token, update)
 
     def remove_effect(self, token: str, effect_id: str) -> dict:

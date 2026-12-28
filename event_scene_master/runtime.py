@@ -243,15 +243,15 @@ class _Commands:
         self.begin("screen", ("screen",), found["duration"], awaited=awaited, direction=direction,
                    **{name: found[name] for name in ("color", "motion", "shape", "gradient")})
 
-    def ShowMessage(self, speaker, text):
-        self.prompt = {"speaker": self.fill(speaker), "text": self.fill(text), "choices": None}
+    def ShowMessage(self, speaker, text, style):
+        self.prompt = {"speaker": self.fill(speaker), "text": self.fill(text), "choices": None, "messageStyle": style, "choiceStyle": 0}
         self.emit("prompt", prompt=self.prompt)
         self.block(lambda: self.prompt is not None)
 
-    def ShowChoices(self, text, choices, result):
+    def ShowChoices(self, text, choices, result, style, messageStyle):
         self._answer = result
         self.prompt = {"speaker": "", "text": self.fill(text),
-                       "choices": [{"text": self.fill(item["text"])} for item in choices]}
+                       "choices": [{"text": self.fill(item["text"])} for item in choices], "messageStyle": messageStyle, "choiceStyle": style}
         self.emit("prompt", prompt=self.prompt)
         self.block(lambda: self.prompt is not None)
 

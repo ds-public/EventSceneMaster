@@ -78,7 +78,9 @@
 		"speaker": "話者名",
 		"text": "文",
 		"choices": "選択肢",
-		"result": "結果を入れる変数"
+		"result": "結果を入れる変数",
+		"style": "スタイル",
+		"messageStyle": "文のスタイル"
 	},
 	"options": {
 		"ease.Linear": "一定",

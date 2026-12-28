@@ -6,6 +6,7 @@
 from copy import deepcopy
 from typing import NamedTuple
 
+from .hud import replaced
 from .script import BREAKS, check_asset, check_effect, check_shared, check_variable, fail, new_script, new_shared, references, rename
 from .storage import new_entry, users
 
@@ -199,6 +200,10 @@ class Document:
     def set_effect(self, effect_id, entry, old=None, key=None):
         check_effect(effect_id, entry)
         self._set_item("effects", "effect", "演出", effect_id, entry, old, key)
+
+    def set_hud_style(self, kind, index, style, key=None):
+        """HUD のスタイルを変える。None なら、解像度から決まる既定の形に戻す。"""
+        self.set_shared("hud", replaced(self.shared["hud"], kind, index, style), key)
 
     def _set_item(self, section, kind, label, name, entry, old, key=None):
         if name != old:

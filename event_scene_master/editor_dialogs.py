@@ -141,7 +141,7 @@ class ResolutionSettings(_Dialog):
         self.document = document
         self.resize(440, 0)
         self.layout_.addWidget(QLabel("イベントを表示する画面の広さです。スクリプトの位置は、この画面の下中央を (0, 0) とするピクセル数です。\n"
-                                      "解像度を変えても、入力済みの位置の値は変わりません。", wordWrap=True))
+                                      "解像度を変えても、入力済みの位置と、編集した HUD の値は変わりません。", wordWrap=True))
         form = QFormLayout()
         self.layout_.addLayout(form)
         self.preset = put(QComboBox(), "よく使う解像度から選びます")

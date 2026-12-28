@@ -179,6 +179,13 @@ def _check_repeat(found):
         yield "step", "0 以外を指定してください"
 
 
+_STYLE = _number("style", 0, 0, 3, description="{}のスタイルの番号。プレビューでの位置と見た目は「HUD の編集…」で決めます。ゲームでの形は、ゲームの側で決めます")
+
+
+def _style(label, **options):
+    return replace(_STYLE, description=_STYLE.description.format(label), **options)
+
+
 _COMPARE = (("", "variable"), ("", "comparison"), ("", "value"))
 _LOOPS = ("For", "While")
 _VOLUME = _number("volume", 1, 0, 1, 2, description="音量。1 で素材のままの大きさです")
@@ -283,11 +290,13 @@ COMMANDS = MappingProxyType({command.id: command for command in (
             timing="parallel", overlap="replace"),
     Command("ShowMessage", "talk", "メッセージを表示し、送られるまで待ちます。",
             (Parameter("speaker", "text", required=False, description="話している人の名前。空なら、名前の枠を出しません"),
-             Parameter("text", "longText", description="表示する文。{名前} と書くと、変数の値に置き換わります")), timing="blocking"),
+             Parameter("text", "longText", description="表示する文。{名前} と書くと、変数の値に置き換わります"),
+             _style("メッセージウィンドウ")), timing="blocking"),
     Command("ShowChoices", "talk", "問いかけと選択肢を表示し、選んだものの番号を変数に入れます。番号は、上から 1、2、3 です。",
             (Parameter("text", "longText", required=False, description="選択肢と一緒に表示する文。{名前} と書くと、変数の値に置き換わります"),
              Parameter("choices", "choices", (), description="選択肢の文。{名前} も使えます"),
-             Parameter("result", "variable", writes=True, description="選んだ番号を入れる変数。後の行の「もし」（If）で分けます")), timing="blocking"),
+             Parameter("result", "variable", writes=True, description="選んだ番号を入れる変数。後の行の「もし」（If）で分けます"),
+             _style("選択肢"), _style("文を表示するメッセージウィンドウ", name="messageStyle", needs="text")), timing="blocking"),
 )})
 
 

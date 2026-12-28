@@ -256,11 +256,11 @@ class RowForm(QWidget):
             elif isinstance(widget, QComboBox):
                 put_choice(widget, parameter.description)
             else:
-                put_inside(widget, parameter.description, "変数を選んでいません" if parameter.needs else "")
+                put_inside(widget, parameter.description, self._needed(command, parameter))
             if parameter.unit == FRAMES:
                 put_seconds(widget, parameter.description)
             if parameter.needs:
-                widget.setProperty("tipsReason", "変数を選んでいません")
+                widget.setProperty("tipsReason", self._needed(command, parameter))
             self.controls[parameter.name] = widget
         if command:
             self._show_timing()
@@ -271,6 +271,12 @@ class RowForm(QWidget):
         layout.addSpacing(12)
         layout.addWidget(change, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
+
+    def _needed(self, command, parameter):
+        """ほかの項目が空のため、使えないときの理由。"""
+        if not parameter.needs:
+            return ""
+        return "変数を選んでいません" if command.parameter(parameter.needs).type == "variable" else f"「{self.names.parameter(parameter.needs)}」が空です"
 
     @staticmethod
     def _weak(text):

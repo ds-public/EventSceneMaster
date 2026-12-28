@@ -22,6 +22,7 @@ from .editor_dialogs import (
     AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, VariableEditor, confirm,
 )
 from .editor_fields import RowForm
+from .hud_editor import HudEditor
 from .preferences import preferences
 from .preview import PreviewWindow, show_in_work_area
 from .preview_audio import QtAudio
@@ -126,6 +127,7 @@ class EditorWindow(QWidget):
         layout.addLayout(bar)
         self._buttons(bar, ("変数…", self.edit_variables, "ゲームと値を受け渡しする変数を決め、イベントの中で使っている変数を調べます"),
                       ("画面演出…", self.edit_effects, "暗転など、画面全体の演出を作り、試し再生します"),
+                      ("HUD の編集…", self.edit_hud, "メッセージウィンドウと選択肢の、プレビューでの位置、大きさ、文字、色を決めます"),
                       ("命令の名前…", self.edit_names, "この画面に表示する、命令や入力欄の名前を変えます"),
                       ("素材のフォルダ…", self.edit_roots, "スプライトと音声を置いたフォルダを決めます"),
                       ("解像度…", self.edit_resolution, "イベントを表示する画面の広さを決めます。スクリプトの位置の基準になります"))
@@ -1089,6 +1091,10 @@ class EditorWindow(QWidget):
 
     def edit_effects(self):
         EffectEditor(self, self.document).exec()
+        self.refresh()
+
+    def edit_hud(self):
+        HudEditor(self, self.document).exec()
         self.refresh()
 
     def edit_resolution(self):

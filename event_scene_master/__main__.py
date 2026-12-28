@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from . import hud
 from .assets import AssetError, relative_root
 from .commands import describe
 from .deploy import deploy, read_deployment
@@ -15,6 +16,10 @@ from .project_file import project_root
 from .script import EFFECT_DEFAULTS, KINDS, MOTIONS, SHAPES, ContractError, read_json, variable_uses
 from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS
+
+# hud-set の項目
+_HUD = {"x": "左端の位置。画面の左上が 0", "y": "上端の位置。下が正", "width": "幅", "height": "高さ", "font-size": "文字の大きさ（ピクセル）",
+        "color": "ウィンドウの色。#AARRGGBB", "text-color": "文字の色。#AARRGGBB"}
 
 
 class _Parser(argparse.ArgumentParser):
@@ -83,6 +88,11 @@ def _parse(argv):
     effect.add_argument("--gradient", type=int, default=EFFECT_DEFAULTS["gradient"],
                         help="境目を少しずつ透明にする幅（仮想画面のピクセル）。uniform では使わない")
     add("effect-remove", "画面演出の削除", "effect_id")
+    style = add("hud-set", "プレビューに示す、メッセージウィンドウか選択肢のスタイルを変える。指定した項目だけを変える", "kind")
+    style.add_argument("style", type=int, choices=range(hud.STYLES), help="スタイルの番号。命令の style で選ぶ")
+    for name, text in _HUD.items():
+        style.add_argument(f"--{name}", type=str if "color" in name else int, help=text)
+    style.add_argument("--default", action="store_true", help="解像度から決まる既定の形に戻す")
     variable = add("variable-set", "外部変数の定義の追加と更新", "name")
     variable.add_argument("value", help="既定値。マイナスで始まる値は、-- の後に書く")
     variable.add_argument("--read-only", choices=("on", "off"), help="イベントから書き換えられないようにするか")
@@ -121,7 +131,7 @@ def _run(args):
         case "inspect":
             found = store.inspect(token)
             uses = variable_uses(entry["script"] for entry in found["scripts"])
-            return {**found, "workingVariables": [name for name in uses if name not in found["shared"]["variables"]]}
+            return {**found, "hudStyles": hud.styles(found["shared"]), "workingVariables": [name for name in uses if name not in found["shared"]["variables"]]}
         case "validate":
             return store.validate(token)
         case "commit":
@@ -153,6 +163,13 @@ def _run(args):
         case "effect-set":
             return store.set_effect(token, args.effect_id, {
                 key: getattr(args, key) for key in ("name", "memo", "color", "motion", "shape", "gradient", "duration")})
+        case "hud-set":
+            if args.kind not in hud.KINDS:
+                raise ProjectError("invalid_arguments", "種類は message か choices で指定してください。")
+            changes = None if args.default else {
+                {"font_size": "fontSize", "text_color": "textColor"}.get(name, name): item
+                for name, item in _given(args, *(name.replace("-", "_") for name in _HUD)).items()}
+            return store.set_hud_style(token, args.kind, args.style, changes)
         case "effect-remove":
             return store.remove_effect(token, args.effect_id)
         case "variable-set":
