@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,7 +24,7 @@ from event_scene_master.editor import EditorWindow, _chosen_interval
 from event_scene_master.editor_dialogs import AssetPicker, AssetSettings, EffectEditor, NameEditor, ResolutionSettings, RootSettings, ScriptSettings, VariableEditor
 from event_scene_master.preview import show_in_work_area
 from event_scene_master.script_table import MEMO, PARTS, STOP, CommandPicker
-from event_scene_master.storage import ProjectStore
+from event_scene_master.storage import ProjectError, ProjectStore
 from event_scene_master.system_folder import VARIABLE
 from event_scene_master.theme import colors
 from runtime_support import fixed, project, row, script, var, variable, wav, when
@@ -151,15 +152,56 @@ class Editor(unittest.TestCase):
         editor._mask(True)
         with patch.object(editor.store, "inspect", side_effect=ValueError("形式が違います")):
             editor.poll()
-            self.assertIn("形式が違います", editor.mask.text())
+            self.assertIn("形式が違います", editor.mask.detail.text())
+            self.assertTrue(editor.mask.ask.isHidden())
             self.assertTrue(editor.locked and editor._unreadable)
         editor.poll()
         self.assertFalse(editor.locked)
         editor._mask(True)
-        self.assertEqual(editor.mask.text(), "AIが作業中です")
+        self.assertEqual(editor.mask.title.text(), "AI が作業中です")
         self.assertFalse(editor.close())
         editor._mask(True, "形式が違います")
         self.assertTrue(editor.close())
+
+    def test_release_returns_control_and_stops_the_ai(self):
+        """強制解除は、確認してから行う。確定していない編集は捨て、AI の以後の変更は拒否する。"""
+        editor, mask = self.editor, self.editor.mask
+        self.edit("保存しない")
+        token = self.begin("discard")["result"]["session"]
+        original = self.cli("inspect", token=token)["scripts"][0]["script"]
+        for text, commit in (("確定版", True), ("確定していない下書き", False)):
+            original["rows"][0]["parameters"]["text"] = text
+            self.cli("script-put", "-", token=token, source=json.dumps(original).encode())
+            if commit:
+                self.cli("commit", token=token)
+        self.wait_until(lambda: editor.locked and editor._working == token)
+        self.assertIn("経過 0 分", mask.detail.text())
+        self.assertTrue(mask.accept.isHidden())
+        mask.ask.click()
+        editor.poll()  # 見に行っても、確認の途中のままになる
+        self.assertIn("確定していない編集は失われ", mask.detail.text())
+        self.assertTrue(mask.ask.isHidden())
+        mask.cancel.click()
+        self.assertTrue(editor.locked and mask.accept.isHidden())
+
+        mask.ask.click()
+        with patch.object(editor.store, "release_editor", side_effect=sqlite3.OperationalError("使用中")):
+            mask.accept.click()
+        self.assertIn("解除できません", mask.detail.text())
+        self.assertTrue(editor.locked)
+        # 確認の間に別の作業へ変わっていたら、解除しない
+        self.assertFalse(editor.store.release_editor(editor.editor_id, "前の作業"))
+
+        mask.ask.click()
+        mask.accept.click()
+        self.assertFalse(editor.locked or mask.isVisible())
+        self.assertIn("強制解除", editor.status_line.text())
+        self.assertEqual(self.text.toPlainText(), "確定版")
+        with self.assertRaises(ProjectError) as raised:
+            editor.store.put_script(token, original)
+        self.assertEqual(raised.exception.code, "session_expired")
+        self.edit("人間の編集")
+        self.assertTrue(editor.save())
 
     def test_discard_and_abnormal_exit_reload_last_committed_original(self):
         owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])

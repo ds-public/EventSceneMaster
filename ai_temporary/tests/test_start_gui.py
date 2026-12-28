@@ -131,7 +131,7 @@ class StartGui(unittest.TestCase):
         """画面で開いて閉じるだけ、作業を始めて終えるだけでは、作品のデータのファイルを書き換えない。"""
         root = self.root / "EventScene"
         shutil.copytree(Path(__file__).resolve().parents[2] / "Samples/EventScene", root,
-                        ignore=shutil.ignore_patterns("Session.sqlite3*", "Backup.*"))
+                        ignore=shutil.ignore_patterns("Session.sqlite3*", "Backup.*", "*-mj*", "*-journal"))
         store = ProjectStore(root)
         before = store.database.read_bytes()
         window = EditorWindow(store)

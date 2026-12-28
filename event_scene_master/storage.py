@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from uuid import uuid4
 
 from .assets import ROOTS, AssetLibrary
@@ -100,6 +100,8 @@ class ProjectStore:
             id INTEGER PRIMARY KEY CHECK (id = 1),
             token TEXT NOT NULL, owner_pid INTEGER NOT NULL,
             owner_identity TEXT NOT NULL, draft TEXT NOT NULL)""")
+        # 始めた時刻。以前の版が作った session の表を変えずに済むよう、分けて持つ
+        db.execute("CREATE TABLE IF NOT EXISTS live.session_start (token TEXT NOT NULL, started REAL NOT NULL)")
         db.execute("""CREATE TABLE IF NOT EXISTS live.editor (
             id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL,
             pid INTEGER NOT NULL, identity TEXT NOT NULL)""")
@@ -160,7 +162,8 @@ class ProjectStore:
                    *, required: bool = False) -> None:
         if token is not None:
             if session is None or session["token"] != token:
-                raise ProjectError("session_expired", "セッションが無効または失効しています。")
+                raise ProjectError("session_expired", "セッションが無効か、終わっています。人間が画面で強制解除した場合もあるため、"
+                                   "続けてよいかを利用者に確かめてから、session-start をやり直してください。")
         elif session is not None:
             raise ProjectError("session_busy", "別の作業セッションが使用中です。")
         elif required:
@@ -225,6 +228,8 @@ class ProjectStore:
         draft = self._committed(db)
         db.execute("INSERT INTO live.session VALUES (1, ?, ?, ?, ?)",
                    (token, owner_pid, identity, _json(draft)))
+        db.execute("DELETE FROM live.session_start")
+        db.execute("INSERT INTO live.session_start VALUES (?, ?)", (token, time()))
         working.mark(self.root)
         return {"session": token, "ownerPid": owner_pid, "revision": project["revision"]}
 
@@ -288,13 +293,31 @@ class ProjectStore:
         with self._transaction() as db:
             self._require_editor(db, token)
             revision = self._project(db)["revision"]
-            active = self._session(db) is not None
+            session = self._session(db)
+            found = session and db.execute("SELECT started FROM live.session_start WHERE token = ?",
+                                           (session["token"],)).fetchone()
             request = self._request(db)
             if request and request["editor"] != token:
                 request = None
-            return {"revision": revision, "active": active,
+            return {"revision": revision, "active": session is not None,
+                    "session": session["token"] if session else None,
+                    "elapsed": max(0, time() - found["started"]) if found else 0,
                     "pending": request["token"] if request and request["state"] == "pending" else None,
                     "approved": bool(request and request["state"] == "approved")}
+
+    def release_editor(self, token, session_token):
+        """人間が、AI の作業を強制解除する。確定していない編集は捨てる。
+
+        確認している間に終わっていたか、別の作業に変わっていたら、何もせずに False を返す。
+        """
+        with self._transaction() as db:
+            self._require_editor(db, token)
+            session = self._session(db)
+            if session is None or session["token"] != session_token:
+                return False
+            db.execute("DELETE FROM live.session WHERE id = 1")
+            working.unmark(self.root)
+            return True
 
     def close_editor(self, token):
         with self._transaction() as db:

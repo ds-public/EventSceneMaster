@@ -37,6 +37,7 @@ from .storage import ProjectError, ProjectStore
 from .text_conversion import TEXT_CONVERSIONS, Names, load_names, save_names
 from .theme import THEME, THEMES, application, colors, current_theme, restore_theme, set_theme
 from .tips import SETTING, SWITCH, Tips, put, put_borders, put_menu, put_menu_bar, put_tabs, restore_tips, watch
+from .work_curtain import Curtain
 
 
 ITEM = Qt.ItemDataRole.UserRole
@@ -58,7 +59,6 @@ MENU_TIPS = {
     "表示": "画面の配色と、説明の表示", "ライトモード": "明るい配色にします", "ダークモード": "暗い配色にします", "TIPS を表示": SWITCH,
 }
 
-WORKING = "AIが作業中です"
 
 
 class EditorWindow(QWidget):
@@ -153,9 +153,7 @@ class EditorWindow(QWidget):
         self.tips_box = put(QCheckBox("TIPS", checked=Tips.enabled, focusPolicy=Qt.FocusPolicy.NoFocus), SWITCH)
         self.tips_box.clicked.connect(self.set_tips)
         foot.addWidget(self.tips_box)
-        self.mask = QLabel(WORKING, self, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-        self.mask.setStyleSheet("background-color: rgba(16, 22, 34, 195); color: white; font-size: 22px;")
-        self.mask.hide()
+        self.mask, self._working = Curtain(self, self._release), None
 
     def _side(self):
         side = QSplitter(Qt.Orientation.Vertical)
@@ -357,20 +355,35 @@ class EditorWindow(QWidget):
         super().resizeEvent(event)
         self.mask.setGeometry(self.rect())
 
-    def _mask(self, enabled, reason=""):
+    def _mask(self, enabled, reason="", elapsed=0):
         """画面を覆って操作を止める。reason は内容を読み込めない理由で、あれば画面を閉じられる。"""
+        started = enabled and not self.locked
         self.locked, self._unreadable = enabled, bool(reason)
-        self.mask.setText(f"AI の作業は終わりましたが、内容を読み込めません\n{reason}\n\nこの画面を閉じて、開き直してください" if reason else WORKING)
         if enabled:
             self._close_preview()
             self.stop_listening()
             self.player.halt()
+        if started:
+            # 作業中は繰り返し呼ばれるため、「強制解除」の説明まで消さない
             Tips.shared().hide()
         self.panel.setEnabled(not enabled)
         self.menu_bar.setEnabled(not enabled)
-        self.mask.setVisible(enabled)
         if enabled:
-            self.mask.raise_()
+            self.mask.cover(elapsed, reason)
+        else:
+            self.mask.uncover()
+
+    def _release(self):
+        """AI の作業を強制解除し、確定済みの内容から操作できるようにする。"""
+        try:
+            released = self.store.release_editor(self.editor_id, self._working)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            self.mask.fail(f"解除できません: {error}")
+            return
+        self.mask.confirm(False)
+        self.poll()
+        if released and not self.locked:
+            self.status_line.setText("AI の作業を強制解除しました")
 
     def _ask_handoff(self):
         box = QMessageBox(QMessageBox.Icon.Question, "CLI 作業の開始", "未保存の変更箇所があります。保存しますか？", parent=self)
@@ -444,7 +457,8 @@ class EditorWindow(QWidget):
                     self._handoff(status["pending"])
                 return
             if status["active"] or status["approved"]:
-                self._mask(True)
+                self._working = status["session"]
+                self._mask(True, elapsed=status["elapsed"])
                 return
             if self.locked or not self._loaded or status["revision"] != self.revision:
                 try:
