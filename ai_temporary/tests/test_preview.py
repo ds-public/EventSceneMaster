@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 from event_scene_master.editor import EditorWindow
 from event_scene_master.preview import PreviewWindow, paint_screen
-from event_scene_master.preview_audio import QtAudio, _loop_range, _panned
+from event_scene_master.preview_audio import FRAME, QtAudio, _loop_range, _LoopStream, _panned
 from event_scene_master.script import MOTIONS, SHAPES
 from runtime_support import project, row, script, sprite, variable, wav
 
@@ -356,10 +356,10 @@ class Preview(unittest.TestCase):
         self.assertEqual(self.pixel(window, 192, 150).name(), "#00ff00")
 
     def test_loop_range(self):
-        self.assertEqual(_loop_range(self.sound), (100, 200))
+        self.assertEqual(_loop_range(self.sound), (4410, 8820, 44100))
         samples = Path(__file__).resolve().parents[2] / "Samples/SoundAssets/BGM"
         for path in samples.glob("*.ogg"):
-            start, end = _loop_range(path)
+            start, end, _ = _loop_range(path)
             self.assertLess(start, end)
 
     def test_message_reveals_graphemes_then_waits_for_a_separate_enter(self):
@@ -404,7 +404,7 @@ class Preview(unittest.TestCase):
         self.assertEqual(struct.unpack("<hh", _panned(struct.pack("<hh", 200, -200), -1)), (200, 0))
         audio = QtAudio()
         errors = []
-        audio.start("qt", self.sound, {"gain": 1, "loop": True, "pan": 0,
+        audio.start("qt", self.sound, {"gain": 1, "loop": False, "pan": 0,
                             "volume": .25, "pitch": 1.1}, lambda: None, errors.append)
         voice = audio.voices["qt"]
         self.assertEqual(Path(voice.player.source().toLocalFile()), self.sound)
@@ -418,6 +418,48 @@ class Preview(unittest.TestCase):
         audio.set_paused(False)
         audio.stop("qt")
         self.assertFalse(audio.voices)
+
+    def test_loop_is_joined_by_the_sample(self):
+        """ループの終わりの次は、始まりのサンプルになる。読む大きさによらず、間も重なりもない。"""
+        frames = [struct.pack("<hh", index, -index) for index in range(100)]
+        for loop, first, last in (((30, 90), 30, 90), (None, 0, 100), ((30, 101), 0, 100)):
+            stream = _LoopStream(None, loop)
+            stream.pcm += b"".join(frames[:50])
+            stream.open(stream.OpenModeFlag.ReadOnly)
+            found = stream.readData(40 * FRAME + 3)
+            stream.pcm += b"".join(frames[50:])
+            stream.finish()
+            for size in (7, 1, 64, 300, 13):
+                found += stream.readData(size * FRAME)
+            expected, place = b"", 0
+            while len(expected) < len(found):
+                expected += frames[place]
+                place = first if place + 1 == last else place + 1
+            self.assertEqual(found, expected, loop)
+
+    def test_bgm_is_decoded_and_keeps_its_place(self):
+        audio, errors = QtAudio(), []
+        self.addCleanup(audio.stop, "bgm")
+        audio.start("bgm", self.sound, {"gain": .5, "loop": True, "volume": .5}, self.fail, errors.append)
+        voice = audio.voices["bgm"]
+        for _ in range(100):
+            if voice.stream.complete or errors:
+                break
+            QTest.qWait(20)
+        self.assertEqual((errors, voice.stream.first, voice.stream.last), ([], 4410 * FRAME, 8820 * FRAME))
+        self.assertEqual(struct.unpack_from("<hh", voice.stream.pcm), (200, -200))
+        # 音声デバイスがない環境では、鳴らさずに続ける
+        if voice.sink is not None:
+            self.assertAlmostEqual(voice.sink.volume(), .25)
+            audio.set_gain("bgm", 1)
+            self.assertAlmostEqual(voice.sink.volume(), .5)
+            audio.set_paused(True)
+            played = voice.sink.processedUSecs()
+            QTest.qWait(150)
+            self.assertEqual(voice.sink.processedUSecs(), played)
+            audio.set_paused(False)
+        audio.stop("bgm")
+        self.assertFalse(audio.voices or errors)
 
     def test_qt_decoder_outputs_stereo_with_requested_pan(self):
         audio = QtAudio()
