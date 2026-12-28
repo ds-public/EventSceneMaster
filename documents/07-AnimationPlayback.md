@@ -54,7 +54,7 @@
 
 ## 5. ステートの再生
 
-`PlayState` は、複合スプライトのフォルダ直下にある `Animation.json` の切り替え方で再生する。形式と、遷移を調べる順番、時機、合図の期限、通知の決まりは、SpriteMaster の「アニメーションステート群仕様書」（`documents/15-AnimationStates.md`）の第 3 節と第 4 節に従う。
+`PlayState` は、複合スプライトのフォルダ直下にある `Animation.json` の切り替え方で再生する。形式と、遷移を調べる順番、時機、トリガーの期限、通知の決まりは、SpriteMaster の「アニメーションステート群仕様書」（`documents/15-AnimationStates.md`）の第 3 節と第 4 節に従う。
 
 - プレビューの実装は `event_scene_master/state_machine.py` にある。遷移を決めるたびに、第 2 節から第 4 節までの再生と停止を、レイヤーに指示する。
 - 遷移は、更新の間に起きても、遷移した正確な時刻から動かす。更新の間隔が違っても、同じ動きになる。

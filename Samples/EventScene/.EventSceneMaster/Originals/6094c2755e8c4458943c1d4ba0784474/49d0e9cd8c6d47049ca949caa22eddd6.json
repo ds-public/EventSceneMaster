@@ -1,0 +1,14 @@
+{
+	"type": "EventScript",
+	"formatVersion": 3,
+	"scriptId": "確認: 外部の値",
+	"rows": [
+		{
+			"command": "ShowMessage",
+			"parameters": {
+				"speaker": "案内",
+				"text": "%主人公%、レベル%レベル%、所持率 100%%"
+			}
+		}
+	]
+}
