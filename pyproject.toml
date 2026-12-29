@@ -17,7 +17,7 @@ license-files = ["LICENSE.txt", "LICENSE.ja.txt"]
 include = ["event_scene_master", "event_scene_master.*"]
 
 [tool.setuptools.package-data]
-"event_scene_master" = ["default_text_conversion/*.json", "event_scene_master.png"]
+"event_scene_master" = ["default_text_conversion/*.json", "event_scene_master.png", "event_scene_master.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["ai_temporary/tests"]
